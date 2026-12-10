@@ -18,11 +18,15 @@ export interface EndgameCounters {
 export interface CrisisEffects {
   treasuryDelta?: number;
   resilienceDelta?: number;
+  legitimacyDelta?: number;
   regionalThreatDelta?: number;
   munitionsCapacityDelta?: number;
   munitionsStockDelta?: number;
   researchPointsDelta?: number;
   strategicThreatClockDelta?: number;
+  grantTags?: string[];
+  removeTags?: string[];
+  cabinetTrustDelta?: number;
 }
 
 export interface CrisisOption {
@@ -49,13 +53,18 @@ export const CRISIS_CARDS: CrisisCard[] = [
         id: 'domestic_line',
         labelHe: 'פתיחת קו ייצור עצמי מואץ',
         descriptionHe: 'השקעה כבדה בתעשייה מקומית שמגדילה לצמיתות את תפוקת החימוש החודשית.',
-        effects: { treasuryDelta: -40, munitionsCapacityDelta: 4, munitionsStockDelta: 4 },
+        effects: {
+          treasuryDelta: -40,
+          munitionsCapacityDelta: 4,
+          munitionsStockDelta: 4,
+          grantTags: ['domestic_arms_line'],
+        },
       },
       {
         id: 'diplomatic_lobbying',
         labelHe: 'לחץ מדיני ושדלנות שקטה',
-        descriptionHe: 'הקצאת תקציב לשדלנות להסרת החסמים ושיפור המעמד המדיני.',
-        effects: { treasuryDelta: -18, regionalThreatDelta: -6 },
+        descriptionHe: 'הקצאת תקציב לשדלנות להסרת החסמים, שיפור הלגיטימציה והורדת מתיחות.',
+        effects: { treasuryDelta: -18, regionalThreatDelta: -6, legitimacyDelta: 5 },
       },
       {
         id: 'absorb_delay',
@@ -74,7 +83,12 @@ export const CRISIS_CARDS: CrisisCard[] = [
         id: 'emergency_cyber_patch',
         labelHe: 'גיוס סייבר חירום והקשחת רשתות',
         descriptionHe: 'בלימה מיידית של התקיפה ושיפור יכולות המחקר.',
-        effects: { treasuryDelta: -25, researchPointsDelta: 12, resilienceDelta: 2 },
+        effects: {
+          treasuryDelta: -25,
+          researchPointsDelta: 12,
+          resilienceDelta: 2,
+          grantTags: ['cyber_grid_hardened'],
+        },
       },
       {
         id: 'absorb_disruption',
@@ -98,8 +112,13 @@ export const CRISIS_CARDS: CrisisCard[] = [
       {
         id: 'export_deal',
         labelHe: 'מימוש מיידי בחוזה ייצוא אזורי',
-        descriptionHe: 'הזרמת מזומן מהירה לקופה והורדת מתיחות.',
-        effects: { treasuryDelta: 45, regionalThreatDelta: -5 },
+        descriptionHe: 'הזרמת מזומן מהירה לקופה, שיפור לגיטימציה ופתיחת עסקת גז אזורית.',
+        effects: {
+          treasuryDelta: 45,
+          regionalThreatDelta: -5,
+          legitimacyDelta: 6,
+          grantTags: ['gas_export_deal'],
+        },
       },
     ],
   },
@@ -117,8 +136,13 @@ export const CRISIS_CARDS: CrisisCard[] = [
       {
         id: 'international_sanctions_push',
         labelHe: 'מהלך סנקציות וקואליציה מדינית',
-        descriptionHe: 'בלימה מתונה יותר של השעון ללא הסלמה צבאית מיידית.',
-        effects: { treasuryDelta: -15, strategicThreatClockDelta: -8, regionalThreatDelta: -4 },
+        descriptionHe: 'בלימה מתונה יותר של השעון תוך חיזוק הלגיטימציה הבינלאומית.',
+        effects: {
+          treasuryDelta: -15,
+          strategicThreatClockDelta: -8,
+          regionalThreatDelta: -4,
+          legitimacyDelta: 4,
+        },
       },
     ],
   },
@@ -243,12 +267,18 @@ export function generateAmanAdvisory(params: {
   munitionsStock: number;
   munitionsMaxCapacity: number;
   homeFrontResilience: number;
+  legitimacy?: number;
+  tradeDisruptionPct?: number;
 }): string[] {
   const lines: string[] = [];
 
   if (params.strategicThreatClock >= 65) {
     lines.push(
       `התרעת אמ״ן דחופה: שעון האיום האסטרטגי עומד על ${params.strategicThreatClock}% — מומלץ לשלב סייבר, קומנדו או תקיפת עומק.`
+    );
+  } else if ((params.tradeDisruptionPct ?? 0) > 0) {
+    lines.push(
+      `שיבוש סחר ימי פעיל (-${params.tradeDisruptionPct}% הכנסות מסחר): הטלת סגר ימי או סייבר על תימן תפסיק את החנק הימי.`
     );
   } else if (params.regionalThreat >= 60) {
     lines.push(
@@ -261,6 +291,10 @@ export function generateAmanAdvisory(params: {
   if (params.underGarrisonedTerritories.length > 0) {
     lines.push(
       `אבטחת גבולות: נדרש תגבור חיל־מצב ב־${params.underGarrisonedTerritories.join(', ')} למניעת חיכוך וירידת חוסן.`
+    );
+  } else if ((params.legitimacy ?? 78) < 45) {
+    lines.push(
+      `אזהרת לגיטימציה (${params.legitimacy}%): שכנות מתונות שוקלות צינון יחסים — שלב מהלכים מדיניים או הפחת עוצמת אש.`
     );
   } else if (params.homeFrontResilience < 55) {
     lines.push('עדיפות לעורף: חוסן האוכלוסייה נמוך — חזק את מערכי כיפת ברזל, חץ 3 ומגן אור.');

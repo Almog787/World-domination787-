@@ -1,5 +1,7 @@
 import {
+  AdvisorId,
   AttackType,
+  CreditRatingSummary,
   DefenseActionType,
   DifficultyLevel,
   DiplomacyActionType,
@@ -26,15 +28,20 @@ import {
   DifficultyLevel as BalanceDifficulty,
   evaluateMonthlyBalance,
   TerritoryState,
-  updateTerritoryIntegration,
 } from './balanceEngine';
 import {
   computeRegionalControlPct,
   CrisisOption,
   evaluateEndgame,
-  generateAmanAdvisory,
-  maybePickCrisisCard,
 } from './endgameAndCrisis';
+import { computeTelegraphedIntents } from './aiEngine';
+import { generateMonthlyCabinetRecommendations } from './storyletEngine';
+import {
+  parseAndMigrateSave,
+  parseImportedSnapshotJson,
+  serializeSnapshotForExport,
+} from './saveSchema';
+import { runCoreTurnPipeline } from './turnOrchestrator';
 
 export const SAVE_STORAGE_KEY = 'israel_me_strategy_save_v2';
 
@@ -289,6 +296,11 @@ export function computeDerivedStats(
     (israel.airDefenseLevel + israel.borderDefenseLevel + israel.cyberDefenseLevel) * 0.42 +
     (israel.reserveMobilizedTurns > 0 ? 7 : 0);
 
+  const rawTradeIncome = tradeIncome;
+  const disruptionPct =
+    (israel.tradeDisruptionTurnsLeft ?? 0) > 0 ? (israel.tradeDisruptionPct ?? 0) : 0;
+  tradeIncome = Math.round(rawTradeIncome * (1 - disruptionPct / 100));
+
   const previewEcon = calculateMonthlyEconomy(
     {
       baseIsraelGdp: israel.baseIncome,
@@ -380,7 +392,7 @@ export function computeDerivedStats(
       (israel.covertOpsCount || 0) * 24
   );
   const diplomacyStabilityScore = Math.round(
-    israel.stability * 4.2 + alliedCount * 95 + peaceCount * 55
+    israel.stability * 4.2 + alliedCount * 95 + peaceCount * 55 + (israel.legitimacy ?? 78) * 1.5
   );
   const totalScore = economyScore + militaryScore + techIntelScore + diplomacyStabilityScore;
 
@@ -440,6 +452,88 @@ export function computeDerivedStats(
   };
 }
 
+/**
+ * Display-only Sovereign Credit Rating reflected from treasury, stability & legitimacy.
+ * Deliberately applies zero extra debt interest penalty to prevent double economic punishment.
+ */
+export function computeCreditRating(
+  israel: IsraelState,
+  stats: DerivedIsraelStats
+): CreditRatingSummary {
+  const liquidityScore =
+    israel.treasury >= 140
+      ? 40
+      : israel.treasury >= 50
+        ? 30
+        : israel.treasury >= 0
+          ? 20
+          : israel.treasury >= -80
+            ? 8
+            : -10;
+  const cashflowScore = stats.netIncomePerTurn >= 15 ? 20 : stats.netIncomePerTurn >= 0 ? 12 : -6;
+  const stabilityScore = Math.round(israel.stability * 0.25);
+  const legitimacyScore = Math.round((israel.legitimacy ?? 78) * 0.15);
+  const composite = liquidityScore + cashflowScore + stabilityScore + legitimacyScore;
+
+  if (composite >= 88) {
+    return { rating: 'AA+', outlookHe: 'אופק יציב · דירוג אשראי מצוין', tone: 'positive' };
+  }
+  if (composite >= 76) {
+    return { rating: 'AA', outlookHe: 'אופק יציב · אמון שווקים גבוה', tone: 'positive' };
+  }
+  if (composite >= 64) {
+    return { rating: 'A+', outlookHe: 'איתן · גישה נוחה לאשראי', tone: 'positive' };
+  }
+  if (composite >= 50) {
+    return { rating: 'A', outlookHe: 'סביר · מעקב תקציבי מתון', tone: 'neutral' };
+  }
+  if (composite >= 36) {
+    return { rating: 'BBB', outlookHe: 'שלילי מתון · מומלץ לאזן גירעון', tone: 'neutral' };
+  }
+  if (composite >= 20) {
+    return { rating: 'BB', outlookHe: 'לחץ פיסקלי · תזרים שלילי מתמשך', tone: 'negative' };
+  }
+  return { rating: 'B-', outlookHe: 'אזהרת שווקים חמורה · סיכון לחדלות פירעון', tone: 'negative' };
+}
+
+export function simulateWhatIfCashflow(
+  israel: IsraelState,
+  nations: Nation[],
+  turnNumber: number,
+  difficulty: DifficultyLevel,
+  overrides: {
+    policy?: EconomicPolicy;
+    toggleReserve?: boolean;
+  }
+): {
+  grossIncome: number;
+  upkeepPerTurn: number;
+  netCashFlow: number;
+  deltaFromCurrent: number;
+} {
+  const currentStats = computeDerivedStats(israel, nations, turnNumber, difficulty);
+  const simulatedIsrael: IsraelState = {
+    ...israel,
+    economicPolicy: overrides.policy ?? israel.economicPolicy,
+    lastPolicyChangeTurn:
+      overrides.policy && overrides.policy !== israel.economicPolicy
+        ? turnNumber
+        : israel.lastPolicyChangeTurn,
+    reserveMobilizedTurns: overrides.toggleReserve
+      ? israel.reserveMobilizedTurns > 0
+        ? 0
+        : 2
+      : israel.reserveMobilizedTurns,
+  };
+  const simulatedStats = computeDerivedStats(simulatedIsrael, nations, turnNumber, difficulty);
+  return {
+    grossIncome: simulatedStats.totalIncomePerTurn,
+    upkeepPerTurn: simulatedStats.upkeepPerTurn,
+    netCashFlow: simulatedStats.netIncomePerTurn,
+    deltaFromCurrent: simulatedStats.netIncomePerTurn - currentStats.netIncomePerTurn,
+  };
+}
+
 export function isNationAdjacentToControlled(targetId: string, nations: Nation[]): boolean {
   const target = nations.find((n) => n.id === targetId);
   if (!target) return false;
@@ -452,23 +546,38 @@ export function isNationAdjacentToControlled(targetId: string, nations: Nation[]
 export function createNewGameSnapshot(difficulty: DifficultyLevel, soundEnabled = true): GameSnapshot {
   const israel = createInitialIsraelState(difficulty);
   const nations = createInitialNations(difficulty);
-  const stats = computeDerivedStats(israel, nations, 1, difficulty);
+  const cabinetRecs = generateMonthlyCabinetRecommendations(israel, nations, 1);
+  const initialIsrael: IsraelState = {
+    ...israel,
+    activeCabinetRecommendations: cabinetRecs,
+  };
+  const stats = computeDerivedStats(initialIsrael, nations, 1, difficulty);
+  const telegraphedIntents = computeTelegraphedIntents({
+    israel: initialIsrael,
+    nations,
+    difficulty,
+    turnNumber: 1,
+  });
   return {
+    schemaVersion: 3,
     gameState: 'PLAYING',
     difficulty,
     turnNumber: 1,
-    israel,
+    israel: initialIsrael,
     nations,
     selectedNationId: 'israel',
     pendingTurnEvents: [],
     pendingConquests: [],
     pendingBlockedCount: 0,
-    turnStartTreasury: israel.treasury,
-    turnStartStability: israel.stability,
+    turnStartTreasury: initialIsrael.treasury,
+    turnStartStability: initialIsrael.stability,
+    turnStartLegitimacy: initialIsrael.legitimacy,
     turnStartScore: stats.score.totalScore,
     turnHistory: [],
     latestTurnSummary: null,
     activeCrisisCard: null,
+    telegraphedIntents,
+    mapArcFlows: [],
     soundEnabled,
   };
 }
@@ -488,56 +597,74 @@ export function loadGameFromStorage(): GameSnapshot | null {
     if (typeof window !== 'undefined' && window.localStorage) {
       const raw = window.localStorage.getItem(SAVE_STORAGE_KEY);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as GameSnapshot;
-      if (parsed && parsed.israel && Array.isArray(parsed.nations)) {
-        const diff = parsed.difficulty || 'BALANCED';
-        const templateIsrael = createInitialIsraelState(diff);
-        const templateNations = createInitialNations(diff);
-        const hydratedNations = parsed.nations.map((savedNation) => {
-          const tpl = templateNations.find((t) => t.id === savedNation.id);
-          return {
-            ...tpl,
-            ...savedNation,
-            monthsSinceConquest: savedNation.monthsSinceConquest ?? 0,
-            pacificationProgress:
-              savedNation.pacificationProgress ??
-              (savedNation.relation === 'CONQUERED' ? 0.55 : tpl?.pacificationProgress ?? 0.15),
-            assignedGarrisonUnits: savedNation.assignedGarrisonUnits ?? 0,
-            requiredGarrisonUnits: savedNation.requiredGarrisonUnits ?? tpl?.requiredGarrisonUnits ?? 2,
-            stabilizationInvested: savedNation.stabilizationInvested ?? false,
-            intelClarityPct:
-              savedNation.intelClarityPct ??
-              (savedNation.spyNetworkPlanted || savedNation.relation === 'CONQUERED'
-                ? 100
-                : tpl?.intelClarityPct ?? 45),
-            centerLatLng:
-              savedNation.centerLatLng || tpl?.centerLatLng || { lat: 31.78, lng: 35.12 },
-            territoryPolygons:
-              Array.isArray(savedNation.territoryPolygons) && savedNation.territoryPolygons.length > 0
-                ? savedNation.territoryPolygons
-                : tpl?.territoryPolygons || [],
-          };
-        });
-        return {
-          ...parsed,
-          activeCrisisCard: parsed.activeCrisisCard ?? null,
-          israel: {
-            ...templateIsrael,
-            ...parsed.israel,
-            endgameCounters: {
-              ...templateIsrael.endgameCounters,
-              ...(parsed.israel.endgameCounters || {}),
-            },
-            rdBranchStreak: parsed.israel.rdBranchStreak || templateIsrael.rdBranchStreak,
-          },
-          nations: hydratedNations,
-        };
+      const parsed = JSON.parse(raw) as unknown;
+      const migrated = parseAndMigrateSave(parsed);
+      if (migrated && migrated.israel.activeCabinetRecommendations.length === 0) {
+        migrated.israel.activeCabinetRecommendations = generateMonthlyCabinetRecommendations(
+          migrated.israel,
+          migrated.nations,
+          migrated.turnNumber
+        );
       }
+      if (migrated && migrated.telegraphedIntents.length === 0) {
+        migrated.telegraphedIntents = computeTelegraphedIntents({
+          israel: migrated.israel,
+          nations: migrated.nations,
+          difficulty: migrated.difficulty,
+          turnNumber: migrated.turnNumber,
+        });
+      }
+      return migrated;
     }
   } catch {
     // Ignore corrupt cache
   }
   return null;
+}
+
+export function exportSaveJson(snapshot: GameSnapshot): string {
+  return serializeSnapshotForExport(snapshot);
+}
+
+export function importSaveJson(rawText: string): GameSnapshot | null {
+  const migrated = parseImportedSnapshotJson(rawText);
+  if (migrated && migrated.israel.activeCabinetRecommendations.length === 0) {
+    migrated.israel.activeCabinetRecommendations = generateMonthlyCabinetRecommendations(
+      migrated.israel,
+      migrated.nations,
+      migrated.turnNumber
+    );
+  }
+  return migrated;
+}
+
+export function exportPhase2SeedJson(snapshot: GameSnapshot): string {
+  const stats = computeDerivedStats(snapshot.israel, snapshot.nations, snapshot.turnNumber, snapshot.difficulty);
+  return JSON.stringify(
+    {
+      phase: 2,
+      campaignCompletedAt: new Date().toISOString(),
+      difficulty: snapshot.difficulty,
+      turnsCompleted: snapshot.turnNumber,
+      score: stats.score.totalScore,
+      rankTitleHe: stats.score.rankTitleHe,
+      carryoverState: {
+        treasury: snapshot.israel.treasury,
+        baseIncome: Math.round(snapshot.israel.baseIncome),
+        unlockedTechIds: snapshot.israel.unlockedTechIds,
+        armorBrigades: snapshot.israel.armorBrigades,
+        airSquadrons: snapshot.israel.airSquadrons,
+        missileBatteries: snapshot.israel.missileBatteries,
+        legitimacy: snapshot.israel.legitimacy,
+        stability: snapshot.israel.stability,
+        controlledNationIds: snapshot.nations
+          .filter((n) => n.id === 'israel' || n.relation === 'CONQUERED' || n.relation === 'ALLIED')
+          .map((n) => n.id),
+      },
+    },
+    null,
+    2
+  );
 }
 
 export interface ActionFeedback {
@@ -594,6 +721,7 @@ export interface AttackMatchup {
   requirementMet: boolean;
   requirementTextHe?: string;
   comboActiveHe?: string;
+  terrainNoteHe?: string;
   outlookHe: 'יתרון מובהק' | 'שקול' | 'נחיתות מול המגינים';
 }
 
@@ -762,6 +890,41 @@ export function evaluateAttackMatchup(
     }
   }
 
+  // Terrain DNA combat modifiers (Underground tunnels in Gaza/Lebanon; Deep Bunkers in Iran)
+  let terrainMultiplier = 1;
+  let terrainNoteHe: string | undefined;
+  const terrain = target.terrainType || 'CONVENTIONAL';
+
+  if (terrain === 'UNDERGROUND') {
+    if (
+      (attackType === 'AIR_STRIKE' || attackType === 'MISSILE_BARRAGE') &&
+      !unlocked.has('tech-autonomous-uav')
+    ) {
+      terrainMultiplier = 0.65;
+      terrainNoteHe = 'תווך תת־קרקעי (-35% לתקיפת אוויר/טילים; קומנדו וסייבר עדיפים)';
+    } else if (attackType === 'COMMANDO_RAID' || attackType === 'CYBER_ATTACK') {
+      terrainMultiplier = 1.15;
+      terrainNoteHe = 'יתרון תווך: לוחמת קומנדו/סייבר עוקפת מנהרות (+15%)';
+    }
+  } else if (terrain === 'DEEP_BUNKERS') {
+    if (
+      (attackType === 'AIR_STRIKE' || attackType === 'MISSILE_BARRAGE') &&
+      !unlocked.has('tech-stealth-air')
+    ) {
+      terrainMultiplier = 0.72;
+      terrainNoteHe = 'בונקרים עמוקים (-28% לתקיפה רגילה; חמקנות/EMP/סייבר עוקפים)';
+    } else if (
+      attackType === 'EMP_STRIKE' ||
+      attackType === 'CYBER_ATTACK' ||
+      attackType === 'COMMANDO_RAID'
+    ) {
+      terrainMultiplier = 1.12;
+      terrainNoteHe = 'מתאר חדירת עומק (+12% מול בונקרים)';
+    }
+  }
+
+  attackerPower = Math.max(8, Math.round(attackerPower * terrainMultiplier));
+
   const costMultiplier = israel.abilityCostMultipliers?.[attackType] ?? 1;
   const money = Math.round(baseMoney * costMultiplier);
   const munitionsCost = ABILITY_MUNITIONS_COST[attackType];
@@ -782,6 +945,7 @@ export function evaluateAttackMatchup(
     requirementMet,
     requirementTextHe,
     comboActiveHe,
+    terrainNoteHe,
     outlookHe,
   };
 }
@@ -847,6 +1011,9 @@ export function executeAttackOperation(
   const breakingPeace = target.relation === 'PEACE' || target.relation === 'ALLIED';
   if (breakingPeace) {
     nextIsrael.stability = Math.max(0, nextIsrael.stability - 6);
+    nextIsrael.legitimacy = Math.max(0, (nextIsrael.legitimacy ?? 78) - 12);
+  } else if (target.relation === 'NEUTRAL') {
+    nextIsrael.legitimacy = Math.max(0, (nextIsrael.legitimacy ?? 78) - 4);
   }
 
   let updatedTarget: Nation = {
@@ -926,7 +1093,11 @@ export function executeAttackOperation(
     updatedTarget.blockadedTurnsLeft = Math.max(updatedTarget.blockadedTurnsLeft, turns);
     updatedTarget.stability = Math.max(15, updatedTarget.stability - stabDrop);
     updatedTarget.militaryPower = Math.max(8, updatedTarget.militaryPower - milDrop);
-    resultMsg = `סגר ימי ואווירי על ${target.nameHe} ל-${turns} חודשים (-${stabDrop}% יציבות אויב).`;
+    if (target.id === 'yemen' && nextIsrael.tradeDisruptionTurnsLeft > 0) {
+      nextIsrael.tradeDisruptionTurnsLeft = 0;
+      nextIsrael.tradeDisruptionPct = 0;
+    }
+    resultMsg = `סגר ימי ואווירי על ${target.nameHe} ל-${turns} חודשים (-${stabDrop}% יציבות אויב${target.id === 'yemen' ? ', הוסר השיבוש בים סוף' : ''}).`;
     eventEntry = {
       id: `ev-${Date.now()}-${Math.random()}`,
       category: 'MILITARY',
@@ -971,6 +1142,10 @@ export function executeAttackOperation(
       updatedTarget.defenseRating = Math.max(10, updatedTarget.defenseRating - 15);
       updatedTarget.stability = Math.max(15, updatedTarget.stability - 9);
       updatedTarget.intelClarityPct = Math.min(100, updatedTarget.intelClarityPct + 25);
+      if (target.id === 'yemen' && nextIsrael.tradeDisruptionTurnsLeft > 0) {
+        nextIsrael.tradeDisruptionTurnsLeft = 0;
+        nextIsrael.tradeDisruptionPct = 0;
+      }
       if (target.id === 'iran') {
         nextIsrael.endgameCounters.strategicThreatClock = Math.max(
           0,
@@ -1680,11 +1855,12 @@ export function executeDiplomacyOperation(
       updatedTarget.nonAggressionTurnsLeft = Math.max(updatedTarget.nonAggressionTurnsLeft, 4);
       updatedTarget.intelClarityPct = Math.max(updatedTarget.intelClarityPct, 90);
       nextIsrael.regionalThreat = Math.max(0, nextIsrael.regionalThreat - 7);
+      nextIsrael.legitimacy = Math.min(100, (nextIsrael.legitimacy ?? 78) + 6);
       titleHe =
         updatedTarget.relation === 'ALLIED'
           ? `ברית אסטרטגית והגנה משותפת — ${target.nameHe}`
           : `הסכם שלום וסחר — ${target.nameHe}`;
-      detailHe = `נחתם הסכם מדיני-כלכלי עם ${target.nameHe} המניב סחר חודשי, מוריד מתיחות אזורית ומחזק יירוט קדמי.`;
+      detailHe = `נחתם הסכם מדיני-כלכלי עם ${target.nameHe} המניב סחר חודשי, מוריד מתיחות אזורית ומחזק לגיטימציה ויירוט קדמי.`;
       tone = 'positive';
     }
   } else if (action === 'NON_AGGRESSION') {
@@ -1692,6 +1868,7 @@ export function executeDiplomacyOperation(
     updatedTarget.relationScore = Math.min(100, updatedTarget.relationScore + 15);
     if (updatedTarget.relation === 'WAR') updatedTarget.relation = 'HOSTILE';
     nextIsrael.regionalThreat = Math.max(0, nextIsrael.regionalThreat - 4);
+    nextIsrael.legitimacy = Math.min(100, (nextIsrael.legitimacy ?? 78) + 2);
     titleHe = `הסכם אי-התקפה ל-4 חודשים — ${target.nameHe}`;
     detailHe = `${target.nameHe} התחייבה לא לתקוף את ישראל ב-4 החודשים הקרובים.`;
     tone = 'positive';
@@ -1711,6 +1888,7 @@ export function executeDiplomacyOperation(
     }
     updatedTarget.intelClarityPct = Math.max(updatedTarget.intelClarityPct, 85);
     nextIsrael.regionalThreat = Math.max(0, nextIsrael.regionalThreat - 5);
+    nextIsrael.legitimacy = Math.min(100, (nextIsrael.legitimacy ?? 78) + 4);
     titleHe = `הסכם מסחר ומסדרון כלכלי — ${target.nameHe}`;
     detailHe = `נפתח מסדרון סחר רציף עם ${target.nameHe} המגדיל את ההכנסה החודשית ומרחיב הגנה אזורית משותפת.`;
     tone = 'positive';
@@ -1744,12 +1922,16 @@ export function executeDiplomacyOperation(
     }
     updatedTarget.intelClarityPct = Math.max(updatedTarget.intelClarityPct, 90);
     nextIsrael.researchPoints += 12;
+    nextIsrael.legitimacy = Math.min(100, (nextIsrael.legitimacy ?? 78) + 3);
     titleHe = `שיתוף מודיעיני וטכנולוגי — ${target.nameHe}`;
     detailHe = `הידוק הקשר הביטחוני עם ${target.nameHe} העניק +12 נק׳ מחקר ושיפר בהירות מודיעינית.`;
     tone = 'positive';
   } else {
     if (target.relation === 'PEACE' || target.relation === 'ALLIED') {
       nextIsrael.stability = Math.max(0, nextIsrael.stability - 6);
+      nextIsrael.legitimacy = Math.max(0, (nextIsrael.legitimacy ?? 78) - 12);
+    } else {
+      nextIsrael.legitimacy = Math.max(0, (nextIsrael.legitimacy ?? 78) - 6);
     }
     updatedTarget.relation = 'WAR';
     updatedTarget.relationScore = -95;
@@ -1978,14 +2160,39 @@ export function resolveCrisisDecision(snap: GameSnapshot, optionId: string): Act
     snap.israel.monthlyMunitionsProduction +
     Math.max(0, Math.floor((fx.munitionsCapacityDelta ?? 0) / 2));
 
+  const prevTags = snap.israel.storyletState?.tags || [];
+  const addedTags = fx.grantTags || [];
+  const removedTags = new Set(fx.removeTags || []);
+  const nextTags = Array.from(new Set([...prevTags, ...addedTags])).filter(
+    (tag) => !removedTags.has(tag)
+  );
+
+  const trustDelta = fx.cabinetTrustDelta ?? 0;
+  const prevTrust = snap.israel.cabinetTrust;
+  const nextTrust = {
+    IDF_CHIEF: Math.min(100, Math.max(0, prevTrust.IDF_CHIEF + trustDelta)),
+    MOSSAD_HEAD: Math.min(100, Math.max(0, prevTrust.MOSSAD_HEAD + trustDelta)),
+    FINANCE_MINISTER: Math.min(100, Math.max(0, prevTrust.FINANCE_MINISTER + trustDelta)),
+    FOREIGN_MINISTER: Math.min(100, Math.max(0, prevTrust.FOREIGN_MINISTER + trustDelta)),
+  };
+
+  const nextTradeDisruptionTurns =
+    addedTags.includes('red_sea_coalition') ? 0 : snap.israel.tradeDisruptionTurnsLeft ?? 0;
+
   const updatedIsrael: IsraelState = {
     ...snap.israel,
     treasury: snap.israel.treasury + (fx.treasuryDelta ?? 0),
     stability: Math.min(100, Math.max(0, snap.israel.stability + (fx.resilienceDelta ?? 0))),
+    legitimacy: Math.min(
+      100,
+      Math.max(0, (snap.israel.legitimacy ?? 78) + (fx.legitimacyDelta ?? 0))
+    ),
     regionalThreat: Math.min(
       100,
       Math.max(0, (snap.israel.regionalThreat ?? 25) + (fx.regionalThreatDelta ?? 0))
     ),
+    tradeDisruptionTurnsLeft: nextTradeDisruptionTurns,
+    tradeDisruptionPct: nextTradeDisruptionTurns === 0 ? 0 : snap.israel.tradeDisruptionPct,
     munitionsMaxCapacity: nextMaxMunitions,
     monthlyMunitionsProduction: nextMonthlyProd,
     munitionsStock: Math.min(
@@ -1993,6 +2200,11 @@ export function resolveCrisisDecision(snap: GameSnapshot, optionId: string): Act
       Math.max(0, snap.israel.munitionsStock + (fx.munitionsStockDelta ?? 0))
     ),
     researchPoints: Math.max(0, snap.israel.researchPoints + (fx.researchPointsDelta ?? 0)),
+    cabinetTrust: nextTrust,
+    storyletState: {
+      ...(snap.israel.storyletState || { tags: [], cooldowns: {}, triggerCounts: {} }),
+      tags: nextTags,
+    },
     endgameCounters: {
       ...snap.israel.endgameCounters,
       strategicThreatClock: Math.min(
@@ -2026,86 +2238,124 @@ export function resolveCrisisDecision(snap: GameSnapshot, optionId: string): Act
   };
 }
 
+export function adoptCabinetRecommendation(
+  snap: GameSnapshot,
+  advisorId: AdvisorId
+): ActionFeedback {
+  const recs = snap.israel.activeCabinetRecommendations || [];
+  const rec = recs.find((r) => r.advisorId === advisorId);
+  if (!rec) {
+    return { snapshot: snap, ok: false, messageHe: 'המלצת יועץ לא נמצאה.', soundType: 'error' };
+  }
+  if (rec.adopted || (snap.israel.adoptedAdvisorIdsThisTurn || []).includes(advisorId)) {
+    return {
+      snapshot: snap,
+      ok: false,
+      messageHe: `הנחיית ${rec.advisorNameHe} כבר אומצה החודש.`,
+      soundType: 'error',
+    };
+  }
+  if ((snap.israel.adoptedAdvisorIdsThisTurn || []).length >= 2) {
+    return {
+      snapshot: snap,
+      ok: false,
+      messageHe: 'ניתן לאמץ עד 2 הנחיות קבינט מדי חודש.',
+      soundType: 'error',
+    };
+  }
+
+  let nextIsrael: IsraelState = {
+    ...snap.israel,
+    cabinetTrust: {
+      ...snap.israel.cabinetTrust,
+      [advisorId]: Math.min(100, (snap.israel.cabinetTrust?.[advisorId] ?? 68) + 4),
+    },
+    adoptedAdvisorIdsThisTurn: [...(snap.israel.adoptedAdvisorIdsThisTurn || []), advisorId],
+    activeCabinetRecommendations: recs.map((r) =>
+      r.advisorId === advisorId ? { ...r, adopted: true } : r
+    ),
+  };
+
+  let nextNations = snap.nations;
+  let detailHe = '';
+
+  if (advisorId === 'IDF_CHIEF') {
+    const munAdd = rec.titleHe.includes('רענון') ? 3 : 2;
+    nextIsrael.munitionsStock = Math.min(
+      nextIsrael.munitionsMaxCapacity,
+      nextIsrael.munitionsStock + munAdd
+    );
+    if (!rec.titleHe.includes('רענון')) {
+      nextIsrael.stability = Math.min(100, nextIsrael.stability + 1);
+    }
+    detailHe = `הרמטכ״ל הפעיל היערכות חירום: +${munAdd} חימוש למאגרים (+4 אמון קבינט).`;
+  } else if (advisorId === 'MOSSAD_HEAD') {
+    nextIsrael.researchPoints += 8;
+    const lowestHostile = nextNations
+      .filter((n) => n.id !== 'israel' && (n.relation === 'WAR' || n.relation === 'HOSTILE'))
+      .sort((a, b) => (a.intelClarityPct ?? 45) - (b.intelClarityPct ?? 45))[0];
+    if (lowestHostile) {
+      nextNations = nextNations.map((n) =>
+        n.id === lowestHostile.id
+          ? { ...n, intelClarityPct: Math.min(100, (n.intelClarityPct ?? 45) + 15) }
+          : n
+      );
+      detailHe = `ראש המוסד העמיק כיסוי ב${lowestHostile.nameHe} (+15% בהירות מודיעין, +8 מחקר).`;
+    } else {
+      nextIsrael.researchPoints += 2;
+      detailHe = `ראש המוסד העביר תיק מודיעין מעודכן (+10 נק׳ מחקר).`;
+    }
+  } else if (advisorId === 'FINANCE_MINISTER') {
+    const cashGain = nextIsrael.treasury < 30 ? 12 : 10;
+    nextIsrael.treasury += cashGain;
+    detailHe = `שר האוצר שחרר רזרבות תקציביות למשק (+${cashGain} מיל׳ ₪, +4 אמון קבינט).`;
+  } else {
+    const legGain = nextIsrael.legitimacy < 55 ? 6 : 4;
+    nextIsrael.legitimacy = Math.min(100, (nextIsrael.legitimacy ?? 78) + legGain);
+    nextIsrael.regionalThreat = Math.max(0, (nextIsrael.regionalThreat ?? 25) - 2);
+    detailHe = `שר החוץ קידם יוזמה מדינית (+${legGain}% לגיטימציה, -2 מתיחות אזורית).`;
+  }
+
+  const ev: TurnEventEntry = {
+    id: `cabinet-${advisorId}-${snap.turnNumber}`,
+    category: advisorId === 'FINANCE_MINISTER' ? 'ECONOMY' : advisorId === 'FOREIGN_MINISTER' ? 'DIPLOMACY' : advisorId === 'MOSSAD_HEAD' ? 'INTEL' : 'MILITARY',
+    titleHe: `הנחיית קבינט (${rec.advisorNameHe}): ${rec.titleHe}`,
+    detailHe,
+    impactTone: 'positive',
+  };
+
+  return {
+    snapshot: {
+      ...snap,
+      israel: nextIsrael,
+      nations: nextNations,
+      pendingTurnEvents: [ev, ...snap.pendingTurnEvents],
+    },
+    ok: true,
+    messageHe: detailHe,
+    soundType: 'defense',
+  };
+}
+
 export function processEndTurn(snap: GameSnapshot): GameSnapshot {
   const stats = computeDerivedStats(snap.israel, snap.nations, snap.turnNumber, snap.difficulty);
   const policyCfg = ECONOMIC_POLICY_CONFIG[snap.israel.economicPolicy || 'BALANCED'];
   const treasuryBefore = snap.turnStartTreasury;
   const stabilityBefore = snap.turnStartStability;
+  const legitimacyBefore = snap.turnStartLegitimacy ?? snap.israel.legitimacy ?? 78;
   const scoreBefore = snap.turnStartScore ?? stats.score.totalScore;
   const unlockedSet = new Set(snap.israel.unlockedTechIds);
-
-  const events: TurnEventEntry[] = [...snap.pendingTurnEvents];
-  let blockedCount = snap.pendingBlockedCount;
-
-  // Step 1: Track policy ramp BEFORE incrementing turnNumber
-  const turnsSincePolicyChange = Math.max(
-    0,
-    snap.turnNumber - (snap.israel.lastPolicyChangeTurn ?? -10)
-  );
-  const nextReserveMonths =
-    snap.israel.reserveMobilizedTurns > 0
-      ? (snap.israel.reserveCallupConsecutiveMonths || 0) + 1
-      : 0;
 
   const activeTechNode = snap.israel.activeResearchId
     ? INITIAL_TECH_TREE.find((t) => t.id === snap.israel.activeResearchId)
     : null;
   const rdBranchUsed = snap.israel.rdBranchUsedThisTurn || activeTechNode?.branch || '';
-  const nextRdBranchStreak =
-    rdBranchUsed && rdBranchUsed === snap.israel.rdBranchStreak?.branch
-      ? { branch: rdBranchUsed, months: (snap.israel.rdBranchStreak?.months || 0) + 1 }
-      : { branch: rdBranchUsed || 'none', months: rdBranchUsed ? 1 : 0 };
 
-  const nextDipWindow = [
-    ...(snap.israel.diplomacyOrIntelWindow || []).slice(-2),
-    snap.israel.diplomacyOrIntelUsedThisTurn ? 1 : 0,
-  ];
-  const diplomacyOrIntelLast3Months = nextDipWindow.reduce((a, b) => a + b, 0);
-  const conquestsLast3Months = (snap.israel.conquestHistoryCounts || [0])
-    .slice(-3)
-    .reduce((a, b) => a + b, 0);
-
-  // Step 2: Consecutive ability streaks & Combined Arms combos
-  const { nextStreaks, combosDetected } = advanceTurnStreaks(
-    snap.israel.previousAbilityStreaks || {},
-    new Set(snap.israel.abilitiesUsedThisTurn || [])
-  );
-
-  // Step 3: Territory integration & Garrison insurgency check
-  const integrationResult = updateTerritoryIntegration(nationsToTerritories(snap.nations));
-
-  // Step 4: Parallel balance rules
-  const balanceAdjustments = evaluateMonthlyBalance(
-    {
-      conquestsLast3Months,
-      heavyStrikesThisMonth: snap.israel.heavyStrikesThisMonth || 0,
-      turnsSincePolicyChange,
-      currentTurn: snap.turnNumber,
-      repeatedAbilityCounts: nextStreaks,
-      reserveCallupConsecutiveMonths: nextReserveMonths,
-      rdBranchStreak: nextRdBranchStreak,
-      diplomacyOrIntelLast3Months,
-      homeFrontResilience: snap.israel.stability,
-      activeCombosThisMonth: combosDetected,
-      munitionsUsedThisMonth: snap.israel.munitionsUsedThisMonth || 0,
-      munitionsMaxCapacity: snap.israel.munitionsMaxCapacity || 16,
-      territories: integrationResult.updated,
-    },
-    toBalanceDifficulty(snap.difficulty)
-  );
-
-  if (integrationResult.underGarrisonedTerritories.length > 0) {
-    balanceAdjustments.reportNotices.unshift({
-      type: 'warning',
-      messageHe: `התנגדות מקומית עקב חוסר בחיל־מצב (${integrationResult.underGarrisonedTerritories.join(', ')}): האינטגרציה נעצרה, מתיחות +${integrationResult.insurgencyThreatDelta}, חוסן -${integrationResult.resiliencePenalty}%.`,
-    });
-  }
-
-  // Step 5: Monthly economy (S-Curve + +70% cap + overdraft surcharge)
   let totalEconLevels = 0;
   for (const proj of ECONOMY_PROJECTS) {
     totalEconLevels += snap.israel.economyLevels[proj.id] || 0;
   }
+
   const militaryUpkeepBase =
     snap.israel.armorBrigades * 0.52 +
     snap.israel.airSquadrons * 0.72 +
@@ -2122,30 +2372,37 @@ export function processEndTurn(snap: GameSnapshot): GameSnapshot {
     techUpkeepDiscountPct += tech.upkeepReductionPct || 0;
   }
 
-  const economyResult = calculateMonthlyEconomy(
-    {
-      baseIsraelGdp: snap.israel.baseIncome,
-      infrastructureTotalLevel: totalEconLevels,
-      policy: toBudgetPolicy(snap.israel.economicPolicy || 'BALANCED'),
-      turnsSincePolicyChange,
-      techIncomeFlatBonus: stats.econIncome + stats.techFlatIncome,
-      techIncomePctBonus: techIncomePctBonus / 100,
-      tradeAndPeaceIncome: stats.tradeIncome,
-      militaryUpkeepBase,
-      techUpkeepDiscountPct: techUpkeepDiscountPct / 100,
-      homeFrontResilience: snap.israel.stability,
-      munitionsUsedThisMonth: snap.israel.munitionsUsedThisMonth || 0,
-      munitionsMaxCapacity: snap.israel.munitionsMaxCapacity || 16,
-      emergencyOverdraftCostBase: snap.israel.emergencyOverdraftCostBase || 8,
-      territories: integrationResult.updated,
-    },
-    balanceAdjustments
-  );
+  const techClarityBoost =
+    (unlockedSet.has('tech-sat-intel') ? 22 : 0) + (unlockedSet.has('tech-mossad-ai') ? 25 : 0);
 
-  // Treasury can go negative (debt) for insolvency tracking
-  let nextTreasury = snap.israel.treasury + economyResult.netCashFlow;
+  // Unified pure core turn pipeline (Single Source of Truth shared with Vitest Monte Carlo suite)
+  const pipeline = runCoreTurnPipeline({
+    currentTurn: snap.turnNumber,
+    difficulty: snap.difficulty,
+    balanceDifficulty: toBalanceDifficulty(snap.difficulty),
+    policy: toBudgetPolicy(snap.israel.economicPolicy || 'BALANCED'),
+    policyStabilityDelta: policyCfg.stabilityDeltaPerTurn,
+    israel: snap.israel,
+    nations: snap.nations,
+    territories: nationsToTerritories(snap.nations),
+    infrastructureTotalLevel: totalEconLevels,
+    techIncomeFlatBonus: stats.econIncome + stats.techFlatIncome,
+    techIncomePctBonus: techIncomePctBonus / 100,
+    tradeAndPeaceIncome: stats.tradeIncome,
+    militaryUpkeepBase,
+    techUpkeepDiscountPct: techUpkeepDiscountPct / 100,
+    rdBranchUsed,
+    monthlyResearchBase: stats.researchPerTurn,
+    airInterceptChance: stats.airInterceptChance,
+    defensePower: stats.defensePower,
+    jointDefensePartnersCount: stats.jointDefensePartnersCount,
+    techClarityBoost,
+  });
 
-  // Step 6: Research progression (scaled by rdEfficiencyMultiplier)
+  const events: TurnEventEntry[] = [...snap.pendingTurnEvents, ...pipeline.aiEvents];
+  const blockedCount = snap.pendingBlockedCount + pipeline.blockedCount;
+
+  // Research progression
   const unlockedTechIds = [...snap.israel.unlockedTechIds];
   let activeResearchId = snap.israel.activeResearchId;
   let activeProgress = snap.israel.activeResearchProgress;
@@ -2179,186 +2436,12 @@ export function processEndTurn(snap: GameSnapshot): GameSnapshot {
     }
   }
 
-  // Munitions replenishment
-  const remainingMunitions = Math.max(0, snap.israel.munitionsStock);
-  const nextMunitionsStock = Math.min(
-    snap.israel.munitionsMaxCapacity,
-    remainingMunitions + snap.israel.monthlyMunitionsProduction
-  );
-
-  // Step 7: Enemy AI Turn & Home-front resilience updates
-  const difficultyAggro =
-    snap.difficulty === 'IRON' ? 1.25 : snap.difficulty === 'CHALLENGE' ? 1.12 : 1;
-
-  let enemyResilienceDamage = 0;
-  let nextArmor = snap.israel.armorBrigades;
-  const nextAir = snap.israel.airSquadrons;
-
-  const techClarityBoost =
-    (unlockedSet.has('tech-sat-intel') ? 22 : 0) + (unlockedSet.has('tech-mossad-ai') ? 25 : 0);
-
-  const integrationById = new Map(integrationResult.updated.map((t) => [t.id, t]));
-
-  const nextNations = snap.nations.map((n) => {
-    if (n.id === 'israel') return n;
-    const syncedTerritory = integrationById.get(n.id);
-
-    if (n.relation === 'CONQUERED') {
-      return {
-        ...n,
-        monthsSinceConquest: syncedTerritory?.monthsSinceConquest ?? n.monthsSinceConquest + 1,
-        pacificationProgress: syncedTerritory?.pacificationProgress ?? n.pacificationProgress,
-        stabilizationInvested: false,
-        intelClarityPct: 100,
-      };
-    }
-
-    const updated = {
-      ...n,
-      nonAggressionTurnsLeft: Math.max(0, n.nonAggressionTurnsLeft - 1),
-      cyberDisruptedTurnsLeft: Math.max(0, n.cyberDisruptedTurnsLeft - 1),
-      electronicJammedTurnsLeft: Math.max(0, (n.electronicJammedTurnsLeft || 0) - 1),
-      blockadedTurnsLeft: Math.max(0, (n.blockadedTurnsLeft || 0) - 1),
-      sanctionedTurnsLeft: Math.max(0, n.sanctionedTurnsLeft - 1),
-      intelClarityPct: Math.min(
-        100,
-        Math.max(n.intelClarityPct ?? 40, (n.spyNetworkPlanted ? 100 : 35) + techClarityBoost)
-      ),
-    };
-
-    const growthFactor =
-      (updated.sanctionedTurnsLeft > 0 ? 0.45 : 1) *
-      (updated.cyberDisruptedTurnsLeft > 0 ? 0.5 : 1) *
-      (updated.blockadedTurnsLeft > 0 ? 0.4 : 1) *
-      difficultyAggro;
-
-    if (updated.relation === 'WAR' || updated.relation === 'HOSTILE') {
-      const milGrowth = Math.max(1, Math.round((updated.gdpPerTurn * 0.28 + 2) * growthFactor));
-      updated.militaryPower = Math.min(260, updated.militaryPower + milGrowth);
-      updated.defenseRating = Math.min(180, updated.defenseRating + Math.round(milGrowth * 0.4));
-    } else if (updated.relation === 'NEUTRAL') {
-      updated.militaryPower = Math.min(220, updated.militaryPower + Math.round(2 * growthFactor));
-    }
-
-    const canStrike =
-      (updated.relation === 'WAR' ||
-        (updated.relation === 'HOSTILE' && updated.threatTendency === 'HIGH')) &&
-      updated.nonAggressionTurnsLeft === 0 &&
-      updated.cyberDisruptedTurnsLeft === 0 &&
-      updated.electronicJammedTurnsLeft === 0;
-
-    if (canStrike) {
-      const strikeRoll = ((snap.turnNumber * 17 + updated.nameHe.length * 13) % 100) / 100;
-      const shouldStrike = updated.relation === 'WAR' ? strikeRoll < 0.78 : strikeRoll < 0.48;
-
-      if (shouldStrike) {
-        const interceptRoll = (snap.turnNumber * 31 + updated.militaryPower) % 100;
-        const attackStrength = updated.militaryPower * 0.22 * difficultyAggro;
-
-        if (
-          interceptRoll < stats.airInterceptChance ||
-          stats.defensePower > attackStrength * 3.8
-        ) {
-          blockedCount += 1;
-          events.push({
-            id: `def-block-${n.id}-${snap.turnNumber}`,
-            category: 'DEFENSE',
-            titleHe: `יירוט מוצלח מול ${updated.nameHe}`,
-            detailHe: `מערכות ההגנה האווירית${stats.jointDefensePartnersCount > 0 ? ' וההגנה האזורית המשותפת' : ''} בלמו תקיפה מ${updated.nameHe}.`,
-            impactTone: 'positive',
-          });
-        } else {
-          const stabLoss = Math.max(
-            3,
-            Math.min(10, Math.round((attackStrength - stats.defensePower * 0.08) * 0.28))
-          );
-          const treasLoss = Math.max(3, Math.round(stabLoss * 1.1));
-          enemyResilienceDamage += stabLoss;
-          nextTreasury -= treasLoss;
-
-          if (updated.militaryPower > 95 && nextArmor > 3 && snap.turnNumber % 2 === 0) {
-            nextArmor = Math.max(2, nextArmor - 1);
-          }
-
-          events.push({
-            id: `enemy-hit-${n.id}-${snap.turnNumber}`,
-            category: 'WORLD',
-            titleHe: `חדירת תקיפה מ${updated.nameHe}`,
-            detailHe: `שיגור/פשיטה מ${updated.nameHe} גרמה לנזק לעורף (-${stabLoss}% יציבות, -${treasLoss} מיל׳ ₪).`,
-            impactTone: 'negative',
-          });
-        }
-      }
-    }
-
-    return updated;
-  });
-
-  const stabilityRecovery = nextTreasury > 10 && snap.israel.stability < 95 ? 2 : 0;
-  const nextStability = Math.min(
-    100,
-    Math.max(
-      0,
-      snap.israel.stability +
-        policyCfg.stabilityDeltaPerTurn +
-        balanceAdjustments.resilienceDelta -
-        integrationResult.resiliencePenalty -
-        enemyResilienceDamage +
-        stabilityRecovery
-    )
-  );
-
-  const nextRegionalThreat = Math.min(
-    100,
-    Math.max(
-      0,
-      (snap.israel.regionalThreat ?? 25) +
-        balanceAdjustments.regionalThreatDelta +
-        integrationResult.insurgencyThreatDelta
-    )
-  );
-
-  // Strategic Threat Clock step (slower if Iran is conquered/peace/sanctioned/disrupted)
-  const iran = nextNations.find((n) => n.id === 'iran');
-  let clockStep = 4;
-  if (!iran || iran.relation === 'CONQUERED' || iran.relation === 'PEACE' || iran.relation === 'ALLIED') {
-    clockStep = 0;
-  } else {
-    if (iran.sanctionedTurnsLeft > 0) clockStep -= 2;
-    if (iran.cyberDisruptedTurnsLeft > 0 || iran.blockadedTurnsLeft > 0) clockStep -= 1;
-    clockStep = Math.max(1, clockStep);
-  }
-
-  // Step 8: Endgame 3-defeat + victory evaluation & Crisis Card
-  const endgame = evaluateEndgame(
-    nationsToTerritories(nextNations),
-    nextStability,
-    nextTreasury,
-    snap.israel.endgameCounters,
-    clockStep,
-    toBalanceDifficulty(snap.difficulty)
-  );
-
-  const crisisCard =
-    endgame.outcome.status === 'ongoing'
-      ? maybePickCrisisCard(snap.turnNumber, snap.israel.recentCrisisIds || [])
-      : null;
-
-  const amanAdvisory = generateAmanAdvisory({
-    regionalThreat: nextRegionalThreat,
-    strategicThreatClock: endgame.nextCounters.strategicThreatClock,
-    underGarrisonedTerritories: integrationResult.underGarrisonedTerritories,
-    munitionsStock: nextMunitionsStock,
-    munitionsMaxCapacity: snap.israel.munitionsMaxCapacity,
-    homeFrontResilience: nextStability,
-  });
-
   events.push({
     id: `eco-tick-${snap.turnNumber}`,
     category: 'ECONOMY',
     titleHe: `מאזן תקציב חודשי (${policyCfg.labelHe})`,
-    detailHe: `הכנסה גולמית: +${economyResult.grossIncome} מיל׳ ₪ (תקרת תוצר ${economyResult.gdpCeiling}, בונוס +${economyResult.effectiveBonusPct}%) · תחזוקה: -${economyResult.totalUpkeep} מיל׳ ₪${economyResult.overdraftSurcharge > 0 ? ` · היטל חריגת חימוש: -${economyResult.overdraftSurcharge} מיל׳ ₪` : ''} · נטו: ${economyResult.netCashFlow >= 0 ? '+' : ''}${economyResult.netCashFlow} מיל׳ ₪.`,
-    impactTone: economyResult.netCashFlow >= 0 ? 'positive' : 'negative',
+    detailHe: `הכנסה גולמית: +${pipeline.economyResult.grossIncome} מיל׳ ₪ (תקרת תוצר ${pipeline.economyResult.gdpCeiling}, בונוס +${pipeline.economyResult.effectiveBonusPct}%) · תחזוקה: -${pipeline.economyResult.totalUpkeep} מיל׳ ₪${pipeline.economyResult.overdraftSurcharge > 0 ? ` · היטל חריגת חימוש: -${pipeline.economyResult.overdraftSurcharge} מיל׳ ₪` : ''} · נטו: ${pipeline.economyResult.netCashFlow >= 0 ? '+' : ''}${pipeline.economyResult.netCashFlow} מיל׳ ₪.`,
+    impactTone: pipeline.economyResult.netCashFlow >= 0 ? 'positive' : 'negative',
   });
 
   let nextGameState = snap.gameState;
@@ -2366,103 +2449,119 @@ export function processEndTurn(snap: GameSnapshot): GameSnapshot {
   let defeatReasonHe: string | undefined = snap.defeatReasonHe;
   let victoryReasonHe: string | undefined = snap.victoryReasonHe;
 
-  if (endgame.outcome.status === 'defeat') {
+  if (pipeline.endgame.outcome.status === 'defeat') {
     nextGameState = 'GAME_OVER';
-    defeatReasonCode = endgame.outcome.code;
-    defeatReasonHe = endgame.outcome.reasonHe;
-  } else if (endgame.outcome.status === 'victory') {
+    defeatReasonCode = pipeline.endgame.outcome.code;
+    defeatReasonHe = pipeline.endgame.outcome.reasonHe;
+  } else if (pipeline.endgame.outcome.status === 'victory') {
     nextGameState = 'VICTORY';
-    victoryReasonHe = endgame.outcome.reasonHe;
+    victoryReasonHe = pipeline.endgame.outcome.reasonHe;
   } else {
     nextGameState = 'ROUND_SUMMARY';
   }
 
-  // Step 9: Advance turn counter ONLY at the very end
   const nextIsrael: IsraelState = {
     ...snap.israel,
-    treasury: nextTreasury,
-    baseIncome: economyResult.nextBaseIsraelGdp,
+    treasury: pipeline.nextTreasury,
+    baseIncome: pipeline.nextBaseIsraelGdp,
     researchPoints: snap.israel.researchPoints + totalRpEarned,
-    stability: nextStability,
-    armorBrigades: nextArmor,
-    airSquadrons: nextAir,
+    stability: pipeline.nextStability,
+    legitimacy: pipeline.nextLegitimacy,
+    rngSeed: pipeline.nextRngSeed,
+    tradeDisruptionTurnsLeft: pipeline.nextTradeDisruptionTurnsLeft,
+    tradeDisruptionPct: pipeline.nextTradeDisruptionPct,
+    armorBrigades: pipeline.nextArmorBrigades,
     reserveMobilizedTurns: Math.max(0, snap.israel.reserveMobilizedTurns - 1),
-    reserveCallupConsecutiveMonths: nextReserveMonths,
+    reserveCallupConsecutiveMonths: pipeline.nextReserveMonths,
     unlockedTechIds,
     activeResearchId,
     activeResearchProgress: activeProgress,
     actionPoints: snap.israel.maxActionPoints,
-    munitionsStock: nextMunitionsStock,
+    munitionsStock: pipeline.nextMunitionsStock,
     munitionsUsedThisMonth: 0,
-    abilityCostMultipliers: balanceAdjustments.abilityCostMultipliers,
+    abilityCostMultipliers: pipeline.balanceAdjustments.abilityCostMultipliers,
     abilitiesUsedThisTurn: [],
-    previousAbilityStreaks: nextStreaks,
+    previousAbilityStreaks: pipeline.nextStreaks,
     conquestHistoryCounts: [...(snap.israel.conquestHistoryCounts || [0]).slice(-2), 0],
     heavyStrikesThisMonth: 0,
     rdBranchUsedThisTurn: '',
-    rdBranchStreak: nextRdBranchStreak,
+    rdBranchStreak: pipeline.nextRdBranchStreak,
     diplomacyOrIntelUsedThisTurn: false,
-    diplomacyOrIntelWindow: nextDipWindow,
-    regionalThreat: nextRegionalThreat,
-    endgameCounters: endgame.nextCounters,
-    recentCrisisIds: crisisCard
-      ? [...(snap.israel.recentCrisisIds || []), crisisCard.id].slice(-5)
+    diplomacyOrIntelWindow: pipeline.nextDipWindow,
+    regionalThreat: pipeline.nextRegionalThreat,
+    endgameCounters: pipeline.endgame.nextCounters,
+    recentCrisisIds: pipeline.crisisCard
+      ? [...(snap.israel.recentCrisisIds || []), pipeline.crisisCard.id].slice(-5)
       : snap.israel.recentCrisisIds || [],
+    storyletState: pipeline.nextStoryletState,
+    activeCabinetRecommendations: pipeline.nextCabinetRecommendations,
+    adoptedAdvisorIdsThisTurn: [],
   };
 
   const nextStats = computeDerivedStats(
     nextIsrael,
-    nextNations,
-    snap.turnNumber + 1,
+    pipeline.nextNations,
+    pipeline.nextTurn,
     snap.difficulty
   );
+  const creditSummary = computeCreditRating(nextIsrael, nextStats);
 
   const report: TurnSummaryReport = {
     turnNumber: snap.turnNumber,
     dateLabelHe: formatTurnDateHe(snap.turnNumber),
     treasuryBefore,
-    treasuryAfter: nextTreasury,
-    incomeEarned: economyResult.grossIncome,
-    upkeepPaid: economyResult.totalUpkeep,
-    overdraftSurcharge: economyResult.overdraftSurcharge,
-    effectiveBonusPct: economyResult.effectiveBonusPct,
+    treasuryAfter: pipeline.nextTreasury,
+    incomeEarned: pipeline.economyResult.grossIncome,
+    upkeepPaid: pipeline.economyResult.totalUpkeep,
+    overdraftSurcharge: pipeline.economyResult.overdraftSurcharge,
+    effectiveBonusPct: pipeline.economyResult.effectiveBonusPct,
     monthlyIncomeBefore: stats.totalIncomePerTurn,
     monthlyIncomeAfter: nextStats.totalIncomePerTurn,
     researchGained: totalRpEarned,
     completedTechNameHe,
     stabilityBefore,
-    stabilityAfter: nextStability,
+    stabilityAfter: pipeline.nextStability,
+    legitimacyBefore,
+    legitimacyAfter: pipeline.nextLegitimacy,
+    creditRating: creditSummary.rating,
+    tradeDisruptionPct: pipeline.effectiveTradeDisruptionPct,
     scoreAfter: nextStats.score.totalScore,
     scoreDelta: nextStats.score.totalScore - scoreBefore,
     territoriesConqueredThisTurn: snap.pendingConquests,
     attacksBlockedByDefense: blockedCount,
-    underGarrisonedTerritories: integrationResult.underGarrisonedTerritories,
-    balanceNotices: balanceAdjustments.reportNotices,
-    activeSynergies: balanceAdjustments.activeSynergyBonuses,
-    amanAdvisory,
-    regionalControlPct: endgame.regionalControlPct,
-    strategicThreatClock: endgame.nextCounters.strategicThreatClock,
-    regionalThreat: nextRegionalThreat,
+    underGarrisonedTerritories: pipeline.underGarrisonedTerritories,
+    balanceNotices: pipeline.balanceAdjustments.reportNotices,
+    activeSynergies: pipeline.balanceAdjustments.activeSynergyBonuses,
+    amanAdvisory: pipeline.amanAdvisory,
+    telegraphedIntents: pipeline.telegraphedIntents,
+    aiIntentSummaryHe: pipeline.aiIntentSummaryHe,
+    regionalControlPct: pipeline.endgame.regionalControlPct,
+    strategicThreatClock: pipeline.endgame.nextCounters.strategicThreatClock,
+    regionalThreat: pipeline.nextRegionalThreat,
     events,
   };
 
   return {
     ...snap,
+    schemaVersion: 3,
     gameState: nextGameState,
-    turnNumber: snap.turnNumber + 1,
+    turnNumber: pipeline.nextTurn,
     israel: nextIsrael,
-    nations: nextNations,
+    nations: pipeline.nextNations,
     pendingTurnEvents: [],
     pendingConquests: [],
     pendingBlockedCount: 0,
-    turnStartTreasury: nextTreasury,
-    turnStartStability: nextStability,
+    turnStartTreasury: pipeline.nextTreasury,
+    turnStartStability: pipeline.nextStability,
+    turnStartLegitimacy: pipeline.nextLegitimacy,
     turnStartScore: nextStats.score.totalScore,
     latestTurnSummary: report,
-    activeCrisisCard: crisisCard,
+    activeCrisisCard: pipeline.crisisCard,
+    telegraphedIntents: pipeline.telegraphedIntents,
+    mapArcFlows: pipeline.mapArcFlows,
     defeatReasonCode,
     defeatReasonHe,
     victoryReasonHe,
-    turnHistory: [report, ...snap.turnHistory].slice(0, 30),
+    turnHistory: [report, ...snap.turnHistory].slice(0, 60),
   };
 }

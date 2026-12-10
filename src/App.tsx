@@ -17,8 +17,10 @@ import {
   Award,
   Flame,
   AlertTriangle,
+  Download,
 } from 'lucide-react';
 import {
+  AdvisorId,
   AttackType,
   CommandTab,
   DefenseActionType,
@@ -30,6 +32,7 @@ import {
 } from './types/game';
 import {
   ActionFeedback,
+  adoptCabinetRecommendation,
   assignGarrisonUnits,
   boostActiveResearch,
   computeDerivedStats,
@@ -38,7 +41,9 @@ import {
   executeDefenseOperation,
   executeDiplomacyOperation,
   executeEspionageOperation,
+  exportSaveJson,
   formatTurnDateHe,
+  importSaveJson,
   investTerritoryStabilization,
   loadGameFromStorage,
   processEndTurn,
@@ -49,13 +54,30 @@ import {
   setEconomicPolicy,
   upgradeEconomyProject,
 } from './engine/gameEngine';
-import { playGameSound } from './utils/soundFx';
+import {
+  playGameSound,
+  setAmbientMuted,
+  startAmbientBed,
+  stopAmbientBed,
+  unlockAudioContext,
+} from './utils/soundFx';
 import { TitleScreen } from './components/TitleScreen';
 import { MiddleEastMap } from './components/MiddleEastMap';
 import { CommandPanel } from './components/CommandPanel';
 import { TurnSummaryModal } from './components/TurnSummaryModal';
 import { EndGameModal } from './components/EndGameModal';
 import { CrisisModal } from './components/CrisisModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+
+const SHORTCUT_TABS: CommandTab[] = [
+  'MILITARY',
+  'DEFENSE',
+  'INTEL_CYBER',
+  'DIPLOMACY',
+  'ECONOMY',
+  'RESEARCH',
+];
 
 export function App() {
   const [savedOnDisk, setSavedOnDisk] = useState<GameSnapshot | null>(() => loadGameFromStorage());
@@ -97,16 +119,66 @@ export function App() {
       message: 'מערכה חדשה יצאה לדרך! בחר יעד במפה או פתח בפיתוח הכלכלה וההגנה.',
       ok: true,
     });
-    playGameSound('turn', true);
+    void unlockAudioContext().then(() => {
+      playGameSound('turn', true);
+      startAmbientBed(true);
+    });
   }, []);
 
   const handleContinueGame = useCallback(() => {
     const loaded = loadGameFromStorage();
     if (loaded) {
       setSnapshot(loaded);
-      playGameSound('click', loaded.soundEnabled);
+      void unlockAudioContext().then(() => {
+        playGameSound('click', loaded.soundEnabled);
+        if (loaded.soundEnabled) startAmbientBed(true);
+      });
     }
   }, []);
+
+  const handleImportSaveFile = useCallback((rawJson: string) => {
+    const imported = importSaveJson(rawJson);
+    if (!imported) {
+      setFeedbackBanner({
+        id: Date.now(),
+        message: 'קובץ השמירה אינו תקין או פגום ולא ניתן היה לטעון אותו.',
+        ok: false,
+      });
+      return;
+    }
+    const playable: GameSnapshot = {
+      ...imported,
+      gameState: imported.gameState === 'TITLE_MENU' ? 'PLAYING' : imported.gameState,
+    };
+    setSnapshot(playable);
+    saveGameToStorage(playable);
+    setSavedOnDisk(playable);
+    setFeedbackBanner({
+      id: Date.now(),
+      message: `המערכה יובאה בהצלחה (חודש ${playable.turnNumber}).`,
+      ok: true,
+    });
+    void unlockAudioContext().then(() => {
+      playGameSound('turn', playable.soundEnabled);
+    });
+  }, []);
+
+  const handleExportSave = useCallback(() => {
+    if (!snapshot) return;
+    const json = exportSaveJson(snapshot);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `israel-strategy-turn-${snapshot.turnNumber}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setFeedbackBanner({
+      id: Date.now(),
+      message: `קובץ גיבוי שמירה לחודש ${snapshot.turnNumber} הורד למכשיר.`,
+      ok: true,
+    });
+  }, [snapshot]);
 
   const handleSelectNation = useCallback((nationId: string) => {
     setSnapshot((prev) => {
@@ -142,10 +214,57 @@ export function App() {
     setSnapshot((prev) => {
       if (!prev) return prev;
       const nextSound = !prev.soundEnabled;
-      if (nextSound) playGameSound('click', true);
+      if (nextSound) {
+        void unlockAudioContext().then(() => {
+          playGameSound('click', true);
+          setAmbientMuted(false, true);
+        });
+      } else {
+        setAmbientMuted(true, false);
+        stopAmbientBed();
+      }
       return { ...prev, soundEnabled: nextSound };
     });
   }, []);
+
+  // Global keyboard shortcuts: 1-6 tabs, M mute, Esc close summary drawer
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (showPastSummary) setShowPastSummary(false);
+        return;
+      }
+
+      if (!snapshot || snapshot.gameState !== 'PLAYING' || snapshot.activeCrisisCard) {
+        return;
+      }
+
+      if (e.key >= '1' && e.key <= '6') {
+        const idx = Number(e.key) - 1;
+        const tab = SHORTCUT_TABS[idx];
+        if (tab) {
+          setActiveTab(tab);
+          setMobilePane('COMMAND');
+        }
+      } else if (e.code === 'KeyM') {
+        handleToggleSound();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [snapshot, showPastSummary, handleToggleSound]);
 
   const stats = useMemo(() => {
     if (!snapshot) return null;
@@ -159,12 +278,16 @@ export function App() {
 
   if (!snapshot || snapshot.gameState === 'TITLE_MENU') {
     return (
-      <TitleScreen
-        hasSavedGame={Boolean(savedOnDisk)}
-        savedTurnNumber={savedOnDisk?.turnNumber}
-        onStartNewGame={handleStartNewGame}
-        onContinueGame={handleContinueGame}
-      />
+      <>
+        <TitleScreen
+          hasSavedGame={Boolean(savedOnDisk)}
+          savedTurnNumber={savedOnDisk?.turnNumber}
+          onStartNewGame={handleStartNewGame}
+          onContinueGame={handleContinueGame}
+          onImportSaveFile={handleImportSaveFile}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
@@ -176,7 +299,6 @@ export function App() {
 
   return (
     <div className="animate-screenEnter h-screen w-screen overflow-hidden flex flex-col bg-slate-100 text-slate-900 select-none">
-
       {/* Top 3-Zone Daylight Command Bar */}
       <header className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-5 py-2.5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -186,10 +308,10 @@ export function App() {
               IL
             </div>
             <div>
-              <div className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
+              <div className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight whitespace-nowrap">
                 מדינת ישראל — פיקוד עליון
               </div>
-              <div className="text-xs text-sky-700 font-bold tabular-nums">
+              <div className="text-xs text-sky-700 font-bold tabular-nums whitespace-nowrap">
                 חודש {snapshot.turnNumber} · {formatTurnDateHe(snapshot.turnNumber)}
               </div>
             </div>
@@ -320,9 +442,9 @@ export function App() {
           </div>
 
           {/* Zone 3: Monthly Income, Controls & End Month CTA */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
             <div
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs tabular-nums"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs tabular-nums whitespace-nowrap"
               title="הכנסה חודשית קבועה לקופת המדינה (גדלה בכל חודש, מחקר וכיבוש)"
             >
               <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
@@ -337,18 +459,29 @@ export function App() {
                 type="button"
                 onClick={() => setShowPastSummary(true)}
                 title="צפה בדוח השינויים של החודש האחרון"
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-xs font-semibold cursor-pointer"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
                 <FileText className="w-3.5 h-3.5 text-sky-600" />
-                <span className="hidden md:inline">דוח חודש אחרון</span>
+                <span className="hidden md:inline">דוח חודש</span>
               </button>
             )}
+
+            <PWAInstallButton />
+
+            <button
+              type="button"
+              onClick={handleExportSave}
+              title="ייצוא גיבוי שמירה (.json)"
+              className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer shrink-0"
+            >
+              <Download className="w-4 h-4" />
+            </button>
 
             <button
               type="button"
               onClick={handleToggleSound}
-              title={snapshot.soundEnabled ? 'השתק צלילים' : 'הפעל צלילים'}
-              className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer"
+              title={snapshot.soundEnabled ? 'השתק צלילים (קיצור: M)' : 'הפעל צלילים (קיצור: M)'}
+              className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer shrink-0"
             >
               {snapshot.soundEnabled ? (
                 <Volume2 className="w-4 h-4" />
@@ -361,7 +494,7 @@ export function App() {
               type="button"
               onClick={() => setSnapshot({ ...snapshot, gameState: 'TITLE_MENU' })}
               title="תפריט ראשי / משחק חדש"
-              className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer"
+              className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer shrink-0"
             >
               <RotateCcw className="w-4 h-4" />
             </button>
@@ -369,7 +502,7 @@ export function App() {
             <button
               type="button"
               onClick={handleEndTurn}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs sm:text-sm cursor-pointer shadow-sm"
+              className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs sm:text-sm cursor-pointer shadow-sm whitespace-nowrap shrink-0"
             >
               <span>סיים חודש</span>
               <ChevronLeft className="w-4 h-4" />
@@ -482,6 +615,8 @@ export function App() {
             nations={snapshot.nations}
             selectedNationId={snapshot.selectedNationId}
             airDefenseLevel={snapshot.israel.airDefenseLevel}
+            mapArcFlows={snapshot.mapArcFlows}
+            telegraphedIntents={snapshot.telegraphedIntents}
             onSelectNation={handleSelectNation}
             onQuickTabJump={(tab) => {
               setActiveTab(tab);
@@ -530,11 +665,14 @@ export function App() {
             onInvestStabilization={(territoryId) =>
               applyFeedback(investTerritoryStabilization(snapshot, territoryId))
             }
+            onAdoptAdvisor={(advisorId: AdvisorId) =>
+              applyFeedback(adoptCabinetRecommendation(snapshot, advisorId))
+            }
           />
         </div>
       </main>
 
-      {/* Strategic Crisis Decision Modal */}
+      {/* Strategic Crisis / Storylet Decision Modal */}
       {snapshot.gameState === 'PLAYING' && snapshot.activeCrisisCard && (
         <CrisisModal
           card={snapshot.activeCrisisCard}
@@ -558,6 +696,8 @@ export function App() {
           onRestart={() => setSnapshot({ ...snapshot, gameState: 'TITLE_MENU' })}
         />
       )}
+
+      <OfflineIndicator />
     </div>
   );
 }

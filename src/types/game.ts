@@ -63,6 +63,75 @@ export type DiplomacyActionType =
   | 'COVERT_BRIBE_INFLUENCE'
   | 'DECLARE_WAR';
 
+export type TerrainType = 'CONVENTIONAL' | 'UNDERGROUND' | 'DEEP_BUNKERS';
+
+export type AiPersonality =
+  | 'STRATEGIC_PATRON'
+  | 'PROXY_CELL'
+  | 'REGIONAL_RIVAL'
+  | 'MODERATE_NEIGHBOR'
+  | 'DEFENSIVE_PARTNER';
+
+export type AiIntentType =
+  | 'STRIKE_ISRAEL'
+  | 'FUND_PROXIES'
+  | 'DISRUPT_TRADE'
+  | 'BUILD_UP'
+  | 'CYBER_OP'
+  | 'DIPLOMATIC_COOLING'
+  | 'SEEK_TRUCE';
+
+export type MapChoroplethMode =
+  | 'DIPLOMATIC'
+  | 'INTEL_FOG'
+  | 'THREAT_PROXY'
+  | 'ECONOMY_INTEGRATION';
+
+export type AdvisorId =
+  | 'IDF_CHIEF'
+  | 'MOSSAD_HEAD'
+  | 'FINANCE_MINISTER'
+  | 'FOREIGN_MINISTER';
+
+export interface TelegraphedIntent {
+  nationId: string;
+  nationNameHe: string;
+  intent: AiIntentType;
+  score: number;
+  summaryHe: string;
+  severity: 'high' | 'medium' | 'low';
+}
+
+export interface MapArcFlow {
+  id: string;
+  fromNationId: string;
+  toNationId: string;
+  kind: 'ATTACK' | 'PROXY_FUND' | 'TRADE_DISRUPT' | 'ALLY_TRADE' | 'SELECTED';
+  labelHe?: string;
+}
+
+export interface AdvisorRecommendation {
+  advisorId: AdvisorId;
+  advisorNameHe: string;
+  roleHe: string;
+  titleHe: string;
+  detailHe: string;
+  bonusSummaryHe: string;
+  adopted: boolean;
+}
+
+export interface StoryletState {
+  tags: string[];
+  cooldowns: Record<string, number>;
+  triggerCounts: Record<string, number>;
+}
+
+export interface CreditRatingSummary {
+  rating: 'AA+' | 'AA' | 'A+' | 'A' | 'BBB' | 'BB' | 'B-';
+  outlookHe: string;
+  tone: 'positive' | 'neutral' | 'negative';
+}
+
 export interface LatLngPoint {
   lat: number;
   lng: number;
@@ -103,6 +172,9 @@ export interface Nation {
   neighbors: string[];
   descriptionHe: string;
   threatTendency: 'HIGH' | 'MEDIUM' | 'LOW';
+  terrainType: TerrainType;
+  aiPersonality: AiPersonality;
+  lastAiIntent?: AiIntentType;
   // Pacification & Fog-of-War fields
   monthsSinceConquest: number;
   pacificationProgress: number; // 0.15 -> 0.85
@@ -159,6 +231,10 @@ export interface IsraelState {
   researchPoints: number;
   baseResearchPerTurn: number;
   stability: number; // 0-100 homeland stability
+  legitimacy: number; // 0-100 international legitimacy
+  rngSeed: number;
+  tradeDisruptionTurnsLeft: number;
+  tradeDisruptionPct: number;
   economicPolicy: EconomicPolicy;
   lastPolicyChangeTurn: number;
   armorBrigades: number;
@@ -197,6 +273,10 @@ export interface IsraelState {
   regionalThreat: number;
   endgameCounters: EndgameCounters;
   recentCrisisIds: string[];
+  cabinetTrust: Record<AdvisorId, number>;
+  storyletState: StoryletState;
+  activeCabinetRecommendations: AdvisorRecommendation[];
+  adoptedAdvisorIdsThisTurn: AdvisorId[];
 }
 
 export interface TurnEventEntry {
@@ -222,6 +302,10 @@ export interface TurnSummaryReport {
   completedTechNameHe: string | null;
   stabilityBefore: number;
   stabilityAfter: number;
+  legitimacyBefore?: number;
+  legitimacyAfter?: number;
+  creditRating?: CreditRatingSummary['rating'];
+  tradeDisruptionPct?: number;
   scoreAfter: number;
   scoreDelta: number;
   territoriesConqueredThisTurn: string[];
@@ -230,6 +314,8 @@ export interface TurnSummaryReport {
   balanceNotices?: BalanceAdjustments['reportNotices'];
   activeSynergies?: string[];
   amanAdvisory?: string[];
+  telegraphedIntents?: TelegraphedIntent[];
+  aiIntentSummaryHe?: string[];
   regionalControlPct?: number;
   strategicThreatClock?: number;
   regionalThreat?: number;
@@ -237,6 +323,7 @@ export interface TurnSummaryReport {
 }
 
 export interface GameSnapshot {
+  schemaVersion?: number;
   gameState: GameState;
   difficulty: DifficultyLevel;
   turnNumber: number;
@@ -248,10 +335,13 @@ export interface GameSnapshot {
   pendingBlockedCount: number;
   turnStartTreasury: number;
   turnStartStability: number;
+  turnStartLegitimacy?: number;
   turnStartScore: number;
   turnHistory: TurnSummaryReport[];
   latestTurnSummary: TurnSummaryReport | null;
   activeCrisisCard: CrisisCard | null;
+  telegraphedIntents: TelegraphedIntent[];
+  mapArcFlows: MapArcFlow[];
   defeatReasonCode?: 'home_front_collapse' | 'sovereign_bankruptcy' | 'adversary_strategic_breakout';
   defeatReasonHe?: string;
   victoryReasonHe?: string;

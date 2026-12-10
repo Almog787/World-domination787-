@@ -3,246 +3,155 @@ import {
   BalanceAdjustments,
   BudgetPolicy,
   calculateMonthlyEconomy,
-  DifficultyLevel,
+  DifficultyLevel as BalanceDifficulty,
   evaluateMonthlyBalance,
   TerritoryState,
   updateTerritoryIntegration,
 } from './balanceEngine';
 import {
   CrisisCard,
-  CrisisOption,
   EndgameCounters,
   EndGameOutcome,
   evaluateEndgame,
   generateAmanAdvisory,
-  maybePickCrisisCard,
 } from './endgameAndCrisis';
+import {
+  computeTelegraphedIntents,
+  resolveRegionalAiTurn,
+} from './aiEngine';
+import {
+  generateMonthlyCabinetRecommendations,
+  pickStoryletOrCrisis,
+  recordTriggeredStorylet,
+} from './storyletEngine';
+import {
+  AdvisorRecommendation,
+  DifficultyLevel,
+  IsraelState,
+  MapArcFlow,
+  Nation,
+  StoryletState,
+  TelegraphedIntent,
+  TurnEventEntry,
+} from '../types/game';
 
-export interface GameTurnState {
-  currentTurn: number; // 1 = Jan 2026
+export interface CoreTurnPipelineInput {
+  currentTurn: number;
   difficulty: DifficultyLevel;
-  treasury: number;
-  baseIsraelGdp: number;
-  infrastructureTotalLevel: number;
+  balanceDifficulty: BalanceDifficulty;
   policy: BudgetPolicy;
-  lastPolicyChangeTurn: number;
-  homeFrontResilience: number;
-  regionalThreat: number;
-
+  policyStabilityDelta: number;
+  israel: IsraelState;
+  nations: Nation[];
+  territories: TerritoryState[];
+  infrastructureTotalLevel: number;
   techIncomeFlatBonus: number;
   techIncomePctBonus: number;
   tradeAndPeaceIncome: number;
   militaryUpkeepBase: number;
   techUpkeepDiscountPct: number;
+  rdBranchUsed: string;
   monthlyResearchBase: number;
-  researchProgressPoints: number;
-
-  munitionsStock: number;
-  munitionsMaxCapacity: number;
-  monthlyMunitionsProduction: number;
-  munitionsUsedThisMonth: number;
-  emergencyOverdraftCostBase: number;
-  abilityCostMultipliers: Record<string, number>; // Read by UI before clicking an ability
-
-  abilitiesUsedThisTurn: string[];
-  previousAbilityStreaks: Record<string, number>;
-  conquestHistoryCounts: number[]; // Initialized as [0]
-  heavyStrikesThisMonth: number;
-  reserveCallupActive: boolean;
-  reserveCallupConsecutiveMonths: number;
-  rdBranchUsedThisTurn: string;
-  rdBranchStreak: { branch: string; months: number };
-  diplomacyOrIntelUsedThisTurn: boolean;
-  diplomacyOrIntelWindow: number[];
-
-  territories: TerritoryState[];
-  endgameCounters: EndgameCounters;
-  recentCrisisIds: string[];
-
-  airDefenseInterceptionsThisMonth: number;
-  enemyAttackResilienceDamageThisMonth: number;
-  strategicClockNaturalStepThisMonth: number;
+  airInterceptChance: number;
+  defensePower: number;
+  jointDefensePartnersCount: number;
+  techClarityBoost: number;
 }
 
-export interface MonthlyReport {
-  completedTurn: number;
-  economy: {
-    grossIncome: number;
-    totalUpkeep: number;
-    overdraftSurcharge: number;
-    netCashFlow: number;
-    newTreasury: number;
-    effectiveBonusPct: number;
-  };
+export interface CoreTurnPipelineResult {
+  nextTurn: number;
+  nextTreasury: number;
+  nextBaseIsraelGdp: number;
+  nextStability: number;
+  nextLegitimacy: number;
+  nextRegionalThreat: number;
+  nextMunitionsStock: number;
   researchAdded: number;
-  airDefenseInterceptions: number;
+  nextRngSeed: number;
+  nextTradeDisruptionTurnsLeft: number;
+  nextTradeDisruptionPct: number;
+  nextArmorBrigades: number;
+  nextStreaks: Record<string, number>;
+  combosDetected: string[];
+  nextReserveMonths: number;
+  nextRdBranchStreak: { branch: string; months: number };
+  nextDipWindow: number[];
+  nextNations: Nation[];
+  updatedTerritories: TerritoryState[];
   underGarrisonedTerritories: string[];
-  balanceNotices: BalanceAdjustments['reportNotices'];
-  activeSynergies: string[];
-  amanAdvisory: string[];
-  regionalControlPct: number;
+  balanceAdjustments: BalanceAdjustments;
+  economyResult: ReturnType<typeof calculateMonthlyEconomy>;
+  endgame: {
+    regionalControlPct: number;
+    nextCounters: EndgameCounters;
+    outcome: EndGameOutcome;
+  };
   crisisCard: CrisisCard | null;
-  outcome: EndGameOutcome;
+  nextStoryletState: StoryletState;
+  amanAdvisory: string[];
+  telegraphedIntents: TelegraphedIntent[];
+  mapArcFlows: MapArcFlow[];
+  aiEvents: TurnEventEntry[];
+  aiIntentSummaryHe: string[];
+  blockedCount: number;
+  nextCabinetRecommendations: AdvisorRecommendation[];
+  effectiveTradeDisruptionPct: number;
 }
 
-export function createInitialGameState(
-  territories: TerritoryState[],
-  difficulty: DifficultyLevel = 'balanced'
-): GameTurnState {
-  return {
-    currentTurn: 1,
-    difficulty,
-    treasury: 120,
-    baseIsraelGdp: 80,
-    infrastructureTotalLevel: 0,
-    policy: 'balanced',
-    lastPolicyChangeTurn: -10, // No transition penalty on turn 1
-    homeFrontResilience: 85,
-    regionalThreat: 25,
-    techIncomeFlatBonus: 0,
-    techIncomePctBonus: 0,
-    tradeAndPeaceIncome: 0,
-    militaryUpkeepBase: 28,
-    techUpkeepDiscountPct: 0,
-    monthlyResearchBase: 10,
-    researchProgressPoints: 0,
-    munitionsStock: 12,
-    munitionsMaxCapacity: 16,
-    monthlyMunitionsProduction: 8,
-    munitionsUsedThisMonth: 0,
-    emergencyOverdraftCostBase: 8,
-    abilityCostMultipliers: {},
-    abilitiesUsedThisTurn: [],
-    previousAbilityStreaks: {},
-    conquestHistoryCounts: [0],
-    heavyStrikesThisMonth: 0,
-    reserveCallupActive: false,
-    reserveCallupConsecutiveMonths: 0,
-    rdBranchUsedThisTurn: '',
-    rdBranchStreak: { branch: 'none', months: 0 },
-    diplomacyOrIntelUsedThisTurn: false,
-    diplomacyOrIntelWindow: [],
-    territories,
-    endgameCounters: {
-      lowResilienceStreak: 0,
-      insolvencyStreak: 0,
-      strategicThreatClock: 10,
-    },
-    recentCrisisIds: [],
-    airDefenseInterceptionsThisMonth: 0,
-    enemyAttackResilienceDamageThisMonth: 0,
-    strategicClockNaturalStepThisMonth: 4,
-  };
-}
+/**
+ * Pure, DOM-free Single Source of Truth turn pipeline used by both the browser game engine
+ * (`gameEngine.ts`) and automated Monte Carlo simulations (`tests/monteCarlo.spec.ts`).
+ */
+export function runCoreTurnPipeline(input: CoreTurnPipelineInput): CoreTurnPipelineResult {
+  const { israel, currentTurn } = input;
 
-export function switchBudgetPolicy(state: GameTurnState, newPolicy: BudgetPolicy): GameTurnState {
-  if (state.policy === newPolicy) return state;
-  return {
-    ...state,
-    policy: newPolicy,
-    lastPolicyChangeTurn: state.currentTurn,
-  };
-}
-
-export function recordTerritoryConquest(state: GameTurnState, territoryId: string): GameTurnState {
-  const counts = state.conquestHistoryCounts.length > 0 ? [...state.conquestHistoryCounts] : [0];
-  counts[counts.length - 1] += 1;
-
-  return {
-    ...state,
-    conquestHistoryCounts: counts,
-    territories: state.territories.map((t) =>
-      t.id === territoryId
-        ? {
-            ...t,
-            isConquered: true,
-            hasPeaceTreaty: false,
-            monthsSinceConquest: 0,
-            pacificationProgress: 0.15,
-          }
-        : t
-    ),
-  };
-}
-
-export function applyCrisisChoice(state: GameTurnState, option: CrisisOption): GameTurnState {
-  const fx = option.effects;
-  const nextMaxMunitions = Math.max(4, state.munitionsMaxCapacity + (fx.munitionsCapacityDelta ?? 0));
-  const nextMonthlyProd =
-    state.monthlyMunitionsProduction + Math.max(0, Math.floor((fx.munitionsCapacityDelta ?? 0) / 2));
-
-  return {
-    ...state,
-    treasury: state.treasury + (fx.treasuryDelta ?? 0),
-    homeFrontResilience: Math.min(100, Math.max(0, state.homeFrontResilience + (fx.resilienceDelta ?? 0))),
-    regionalThreat: Math.min(100, Math.max(0, state.regionalThreat + (fx.regionalThreatDelta ?? 0))),
-    munitionsMaxCapacity: nextMaxMunitions,
-    monthlyMunitionsProduction: nextMonthlyProd,
-    munitionsStock: Math.min(
-      nextMaxMunitions,
-      Math.max(0, state.munitionsStock + (fx.munitionsStockDelta ?? 0))
-    ),
-    researchProgressPoints: Math.max(0, state.researchProgressPoints + (fx.researchPointsDelta ?? 0)),
-    endgameCounters: {
-      ...state.endgameCounters,
-      strategicThreatClock: Math.min(
-        100,
-        Math.max(0, state.endgameCounters.strategicThreatClock + (fx.strategicThreatClockDelta ?? 0))
-      ),
-    },
-  };
-}
-
-export function executeMonthlyTurn(state: GameTurnState): {
-  nextState: GameTurnState;
-  report: MonthlyReport;
-} {
-  // Step 1: Compute policy transition BEFORE incrementing currentTurn (preserves month-0 50% ramp)
-  const turnsSincePolicyChange = Math.max(0, state.currentTurn - state.lastPolicyChangeTurn);
-
-  const nextReserveMonths = state.reserveCallupActive
-    ? state.reserveCallupConsecutiveMonths + 1
-    : 0;
+  // Step 1: Policy transition ramp BEFORE incrementing turn counter
+  const turnsSincePolicyChange = Math.max(0, currentTurn - (israel.lastPolicyChangeTurn ?? -10));
+  const nextReserveMonths =
+    israel.reserveMobilizedTurns > 0 ? (israel.reserveCallupConsecutiveMonths || 0) + 1 : 0;
 
   const nextRdBranchStreak =
-    state.rdBranchUsedThisTurn && state.rdBranchUsedThisTurn === state.rdBranchStreak.branch
-      ? { branch: state.rdBranchUsedThisTurn, months: state.rdBranchStreak.months + 1 }
-      : { branch: state.rdBranchUsedThisTurn || 'none', months: state.rdBranchUsedThisTurn ? 1 : 0 };
+    input.rdBranchUsed && input.rdBranchUsed === israel.rdBranchStreak?.branch
+      ? { branch: input.rdBranchUsed, months: (israel.rdBranchStreak?.months || 0) + 1 }
+      : { branch: input.rdBranchUsed || 'none', months: input.rdBranchUsed ? 1 : 0 };
 
   const nextDipWindow = [
-    ...state.diplomacyOrIntelWindow.slice(-2),
-    state.diplomacyOrIntelUsedThisTurn ? 1 : 0,
+    ...(israel.diplomacyOrIntelWindow || []).slice(-2),
+    israel.diplomacyOrIntelUsedThisTurn ? 1 : 0,
   ];
   const diplomacyOrIntelLast3Months = nextDipWindow.reduce((a, b) => a + b, 0);
-  const conquestsLast3Months = state.conquestHistoryCounts.slice(-3).reduce((a, b) => a + b, 0);
+  const conquestsLast3Months = (israel.conquestHistoryCounts || [0])
+    .slice(-3)
+    .reduce((a, b) => a + b, 0);
 
   // Step 2: Consecutive streaks & Combined Arms combos
   const { nextStreaks, combosDetected } = advanceTurnStreaks(
-    state.previousAbilityStreaks,
-    new Set(state.abilitiesUsedThisTurn)
+    israel.previousAbilityStreaks || {},
+    new Set(israel.abilitiesUsedThisTurn || [])
   );
 
   // Step 3: Territory integration & Garrison insurgency check
-  const integrationResult = updateTerritoryIntegration(state.territories);
+  const integrationResult = updateTerritoryIntegration(input.territories);
+  const integrationById = new Map(integrationResult.updated.map((t) => [t.id, t]));
 
   // Step 4: Parallel balance rules
   const balanceAdjustments = evaluateMonthlyBalance(
     {
       conquestsLast3Months,
-      heavyStrikesThisMonth: state.heavyStrikesThisMonth,
+      heavyStrikesThisMonth: israel.heavyStrikesThisMonth || 0,
       turnsSincePolicyChange,
-      currentTurn: state.currentTurn,
+      currentTurn,
       repeatedAbilityCounts: nextStreaks,
       reserveCallupConsecutiveMonths: nextReserveMonths,
       rdBranchStreak: nextRdBranchStreak,
       diplomacyOrIntelLast3Months,
-      homeFrontResilience: state.homeFrontResilience,
+      homeFrontResilience: israel.stability,
       activeCombosThisMonth: combosDetected,
-      munitionsUsedThisMonth: state.munitionsUsedThisMonth,
-      munitionsMaxCapacity: state.munitionsMaxCapacity,
+      munitionsUsedThisMonth: israel.munitionsUsedThisMonth || 0,
+      munitionsMaxCapacity: israel.munitionsMaxCapacity || 16,
       territories: integrationResult.updated,
     },
-    state.difficulty
+    input.balanceDifficulty
   );
 
   if (integrationResult.underGarrisonedTerritories.length > 0) {
@@ -252,53 +161,91 @@ export function executeMonthlyTurn(state: GameTurnState): {
     });
   }
 
+  // Apply Yemen Red Sea shipping disruption cut to trade income (25%-45% when active)
+  const effectiveTradeDisruptionPct =
+    (israel.tradeDisruptionTurnsLeft ?? 0) > 0 ? (israel.tradeDisruptionPct ?? 0) : 0;
+  const effectiveTradeIncome = Math.round(
+    input.tradeAndPeaceIncome * (1 - effectiveTradeDisruptionPct / 100)
+  );
+
+  if (effectiveTradeDisruptionPct > 0) {
+    balanceAdjustments.reportNotices.push({
+      type: 'warning',
+      messageHe: `שיבוש ספנות בים סוף מקצץ החודש ${effectiveTradeDisruptionPct}% מהכנסות הסחר הבינלאומי.`,
+    });
+  }
+
   // Step 5: Monthly economy (S-Curve + +70% cap + overdraft surcharge)
   const economyResult = calculateMonthlyEconomy(
     {
-      baseIsraelGdp: state.baseIsraelGdp,
-      infrastructureTotalLevel: state.infrastructureTotalLevel,
-      policy: state.policy,
+      baseIsraelGdp: israel.baseIncome,
+      infrastructureTotalLevel: input.infrastructureTotalLevel,
+      policy: input.policy,
       turnsSincePolicyChange,
-      techIncomeFlatBonus: state.techIncomeFlatBonus,
-      techIncomePctBonus: state.techIncomePctBonus,
-      tradeAndPeaceIncome: state.tradeAndPeaceIncome,
-      militaryUpkeepBase: state.militaryUpkeepBase,
-      techUpkeepDiscountPct: state.techUpkeepDiscountPct,
-      homeFrontResilience: state.homeFrontResilience,
-      munitionsUsedThisMonth: state.munitionsUsedThisMonth,
-      munitionsMaxCapacity: state.munitionsMaxCapacity,
-      emergencyOverdraftCostBase: state.emergencyOverdraftCostBase,
+      techIncomeFlatBonus: input.techIncomeFlatBonus,
+      techIncomePctBonus: input.techIncomePctBonus,
+      tradeAndPeaceIncome: effectiveTradeIncome,
+      militaryUpkeepBase: input.militaryUpkeepBase,
+      techUpkeepDiscountPct: input.techUpkeepDiscountPct,
+      homeFrontResilience: israel.stability,
+      munitionsUsedThisMonth: israel.munitionsUsedThisMonth || 0,
+      munitionsMaxCapacity: israel.munitionsMaxCapacity || 16,
+      emergencyOverdraftCostBase: israel.emergencyOverdraftCostBase || 8,
       territories: integrationResult.updated,
     },
     balanceAdjustments
   );
 
-  const newTreasury = state.treasury + economyResult.netCashFlow;
-
   // Step 6: R&D & Munitions replenishment
-  const policyResearchBonus = state.policy === 'growth' ? 5 : 0;
-  const researchAdded = Math.round(
-    (state.monthlyResearchBase + policyResearchBonus) * balanceAdjustments.rdEfficiencyMultiplier
+  const researchAdded = Math.max(
+    4,
+    Math.round(input.monthlyResearchBase * balanceAdjustments.rdEfficiencyMultiplier)
   );
-
-  const remainingMunitions = Math.max(0, state.munitionsStock - state.munitionsUsedThisMonth);
+  const remainingMunitions = Math.max(0, israel.munitionsStock);
   const nextMunitionsStock = Math.min(
-    state.munitionsMaxCapacity,
-    remainingMunitions + state.monthlyMunitionsProduction
+    israel.munitionsMaxCapacity,
+    remainingMunitions + israel.monthlyMunitionsProduction
   );
 
-  // Step 7: Home-front resilience & regional threat updates
-  const policyResilienceDelta =
-    state.policy === 'growth' ? 1 : state.policy === 'emergency' ? -1 : 0;
-  const nextResilience = Math.min(
+  // Step 7: Regional AI resolution (deterministic Mulberry32)
+  const aiResult = resolveRegionalAiTurn({
+    israel,
+    nations: input.nations,
+    turnNumber: currentTurn,
+    difficulty: input.difficulty,
+    airInterceptChance: input.airInterceptChance,
+    defensePower: input.defensePower,
+    jointDefensePartnersCount: input.jointDefensePartnersCount,
+    techClarityBoost: input.techClarityBoost,
+    integrationById,
+  });
+
+  const nextTreasury = israel.treasury + economyResult.netCashFlow + aiResult.nextTreasuryDelta;
+  const stabilityRecovery = nextTreasury > 10 && israel.stability < 95 ? 2 : 0;
+  const nextStability = Math.min(
     100,
     Math.max(
       0,
-      state.homeFrontResilience +
-        policyResilienceDelta +
+      israel.stability +
+        input.policyStabilityDelta +
         balanceAdjustments.resilienceDelta -
         integrationResult.resiliencePenalty -
-        state.enemyAttackResilienceDamageThisMonth
+        aiResult.enemyResilienceDamage +
+        stabilityRecovery
+    )
+  );
+
+  const heavyStrikeLegitimacyPenalty =
+    (israel.heavyStrikesThisMonth || 0) >= 3
+      ? -3
+      : (israel.heavyStrikesThisMonth || 0) === 0
+        ? 1
+        : 0;
+  const nextLegitimacy = Math.min(
+    100,
+    Math.max(
+      0,
+      (israel.legitimacy ?? 78) + heavyStrikeLegitimacyPenalty + aiResult.legitimacyDelta
     )
   );
 
@@ -306,86 +253,140 @@ export function executeMonthlyTurn(state: GameTurnState): {
     100,
     Math.max(
       0,
-      state.regionalThreat +
+      (israel.regionalThreat ?? 25) +
         balanceAdjustments.regionalThreatDelta +
         integrationResult.insurgencyThreatDelta
     )
   );
 
-  // Step 8: Endgame evaluation & Crisis Card
+  // Iran Strategic Clock step
+  const iran = aiResult.nextNations.find((n) => n.id === 'iran');
+  let clockStep = 4;
+  if (
+    !iran ||
+    iran.relation === 'CONQUERED' ||
+    iran.relation === 'PEACE' ||
+    iran.relation === 'ALLIED'
+  ) {
+    clockStep = 0;
+  } else {
+    if (iran.sanctionedTurnsLeft > 0) clockStep -= 2;
+    if (iran.cyberDisruptedTurnsLeft > 0 || (iran.blockadedTurnsLeft || 0) > 0) clockStep -= 1;
+    clockStep = Math.max(1, clockStep);
+  }
+
+  // Step 8: Endgame evaluation, QBN Storylets & AMAN Advisory
+  const updatedTerritories = aiResult.nextNations.map((n) => ({
+    id: n.id,
+    nameHe: n.nameHe,
+    baseGdp: n.gdpPerTurn,
+    isConquered: n.relation === 'CONQUERED',
+    hasPeaceTreaty: n.relation === 'PEACE' || n.relation === 'ALLIED',
+    monthsSinceConquest: n.monthsSinceConquest ?? 0,
+    pacificationProgress: n.pacificationProgress ?? 0.15,
+    assignedGarrisonUnits: n.assignedGarrisonUnits ?? 0,
+    requiredGarrisonUnits: n.requiredGarrisonUnits ?? 2,
+    stabilizationInvested: n.stabilizationInvested ?? false,
+  }));
+
   const endgame = evaluateEndgame(
-    integrationResult.updated,
-    nextResilience,
-    newTreasury,
-    state.endgameCounters,
-    state.strategicClockNaturalStepThisMonth,
-    state.difficulty
+    updatedTerritories,
+    nextStability,
+    nextTreasury,
+    israel.endgameCounters,
+    clockStep,
+    input.balanceDifficulty
   );
+
+  const tempNextIsrael: IsraelState = {
+    ...israel,
+    treasury: nextTreasury,
+    baseIncome: economyResult.nextBaseIsraelGdp,
+    stability: nextStability,
+    legitimacy: nextLegitimacy,
+    rngSeed: aiResult.nextRngSeed,
+    tradeDisruptionTurnsLeft: aiResult.nextTradeDisruptionTurnsLeft,
+    tradeDisruptionPct: aiResult.nextTradeDisruptionPct,
+    regionalThreat: nextRegionalThreat,
+    munitionsStock: nextMunitionsStock,
+    endgameCounters: endgame.nextCounters,
+  };
 
   const crisisCard =
     endgame.outcome.status === 'ongoing'
-      ? maybePickCrisisCard(state.currentTurn, state.recentCrisisIds)
+      ? pickStoryletOrCrisis({
+          turnNumber: currentTurn,
+          israel: tempNextIsrael,
+          nations: aiResult.nextNations,
+          storyletState: israel.storyletState || { tags: [], cooldowns: {}, triggerCounts: {} },
+        })
       : null;
+
+  const nextStoryletState = crisisCard
+    ? recordTriggeredStorylet(
+        israel.storyletState || { tags: [], cooldowns: {}, triggerCounts: {} },
+        crisisCard.id,
+        currentTurn
+      )
+    : israel.storyletState || { tags: [], cooldowns: {}, triggerCounts: {} };
 
   const amanAdvisory = generateAmanAdvisory({
     regionalThreat: nextRegionalThreat,
     strategicThreatClock: endgame.nextCounters.strategicThreatClock,
     underGarrisonedTerritories: integrationResult.underGarrisonedTerritories,
     munitionsStock: nextMunitionsStock,
-    munitionsMaxCapacity: state.munitionsMaxCapacity,
-    homeFrontResilience: nextResilience,
+    munitionsMaxCapacity: israel.munitionsMaxCapacity,
+    homeFrontResilience: nextStability,
+    legitimacy: nextLegitimacy,
+    tradeDisruptionPct: aiResult.nextTradeDisruptionPct,
   });
 
-  // Step 9: Advance turn counter ONLY at the very end
-  const nextState: GameTurnState = {
-    ...state,
-    currentTurn: state.currentTurn + 1,
-    treasury: newTreasury,
-    baseIsraelGdp: economyResult.nextBaseIsraelGdp,
-    homeFrontResilience: nextResilience,
-    regionalThreat: nextRegionalThreat,
-    researchProgressPoints: state.researchProgressPoints + researchAdded,
-    munitionsStock: nextMunitionsStock,
-    munitionsUsedThisMonth: 0,
-    abilityCostMultipliers: balanceAdjustments.abilityCostMultipliers,
-    abilitiesUsedThisTurn: [],
-    previousAbilityStreaks: nextStreaks,
-    conquestHistoryCounts: [...state.conquestHistoryCounts.slice(-2), 0],
-    heavyStrikesThisMonth: 0,
-    reserveCallupConsecutiveMonths: nextReserveMonths,
-    rdBranchUsedThisTurn: '',
-    rdBranchStreak: nextRdBranchStreak,
-    diplomacyOrIntelUsedThisTurn: false,
-    diplomacyOrIntelWindow: nextDipWindow,
-    territories: integrationResult.updated,
-    endgameCounters: endgame.nextCounters,
-    recentCrisisIds: crisisCard
-      ? [...state.recentCrisisIds, crisisCard.id].slice(-5)
-      : state.recentCrisisIds,
-    airDefenseInterceptionsThisMonth: 0,
-    enemyAttackResilienceDamageThisMonth: 0,
-  };
+  const telegraphedIntents = computeTelegraphedIntents({
+    israel: tempNextIsrael,
+    nations: aiResult.nextNations,
+    difficulty: input.difficulty,
+    turnNumber: currentTurn + 1,
+  });
 
-  const report: MonthlyReport = {
-    completedTurn: state.currentTurn,
-    economy: {
-      grossIncome: economyResult.grossIncome,
-      totalUpkeep: economyResult.totalUpkeep,
-      overdraftSurcharge: economyResult.overdraftSurcharge,
-      netCashFlow: economyResult.netCashFlow,
-      newTreasury,
-      effectiveBonusPct: economyResult.effectiveBonusPct,
-    },
+  const nextCabinetRecommendations = generateMonthlyCabinetRecommendations(
+    tempNextIsrael,
+    aiResult.nextNations,
+    currentTurn + 1
+  );
+
+  return {
+    nextTurn: currentTurn + 1,
+    nextTreasury,
+    nextBaseIsraelGdp: economyResult.nextBaseIsraelGdp,
+    nextStability,
+    nextLegitimacy,
+    nextRegionalThreat,
+    nextMunitionsStock,
     researchAdded,
-    airDefenseInterceptions: state.airDefenseInterceptionsThisMonth,
+    nextRngSeed: aiResult.nextRngSeed,
+    nextTradeDisruptionTurnsLeft: aiResult.nextTradeDisruptionTurnsLeft,
+    nextTradeDisruptionPct: aiResult.nextTradeDisruptionPct,
+    nextArmorBrigades: Math.max(2, israel.armorBrigades - aiResult.armorLoss),
+    nextStreaks,
+    combosDetected,
+    nextReserveMonths,
+    nextRdBranchStreak,
+    nextDipWindow,
+    nextNations: aiResult.nextNations,
+    updatedTerritories,
     underGarrisonedTerritories: integrationResult.underGarrisonedTerritories,
-    balanceNotices: balanceAdjustments.reportNotices,
-    activeSynergies: balanceAdjustments.activeSynergyBonuses,
-    amanAdvisory,
-    regionalControlPct: endgame.regionalControlPct,
+    balanceAdjustments,
+    economyResult,
+    endgame,
     crisisCard,
-    outcome: endgame.outcome,
+    nextStoryletState,
+    amanAdvisory,
+    telegraphedIntents,
+    mapArcFlows: aiResult.mapArcFlows,
+    aiEvents: aiResult.events,
+    aiIntentSummaryHe: aiResult.aiIntentSummaryHe,
+    blockedCount: aiResult.blockedCount,
+    nextCabinetRecommendations,
+    effectiveTradeDisruptionPct,
   };
-
-  return { nextState, report };
 }

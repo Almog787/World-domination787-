@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Swords,
   Shield,
@@ -8,8 +8,12 @@ import {
   Cpu,
   CheckCircle2,
   Lock,
+  Users,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
+  AdvisorId,
   AttackType,
   CommandTab,
   DefenseActionType,
@@ -41,19 +45,21 @@ interface CommandPanelProps {
   onBoostResearch: () => void;
   onAssignGarrison: (territoryId: string, delta: 1 | -1) => void;
   onInvestStabilization: (territoryId: string) => void;
+  onAdoptAdvisor: (advisorId: AdvisorId) => void;
 }
 
 const TABS: {
   id: CommandTab;
   labelHe: string;
+  shortcut: string;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
-  { id: 'MILITARY', labelHe: 'צבא', icon: Swords },
-  { id: 'DEFENSE', labelHe: 'הגנה', icon: Shield },
-  { id: 'INTEL_CYBER', labelHe: 'ביון וסייבר', icon: Eye },
-  { id: 'DIPLOMACY', labelHe: 'דיפלומטיה', icon: Handshake },
-  { id: 'ECONOMY', labelHe: 'כלכלה', icon: TrendingUp },
-  { id: 'RESEARCH', labelHe: 'מו״פ', icon: Cpu },
+  { id: 'MILITARY', labelHe: 'צבא', shortcut: '1', icon: Swords },
+  { id: 'DEFENSE', labelHe: 'הגנה', shortcut: '2', icon: Shield },
+  { id: 'INTEL_CYBER', labelHe: 'ביון וסייבר', shortcut: '3', icon: Eye },
+  { id: 'DIPLOMACY', labelHe: 'דיפלומטיה', shortcut: '4', icon: Handshake },
+  { id: 'ECONOMY', labelHe: 'כלכלה', shortcut: '5', icon: TrendingUp },
+  { id: 'RESEARCH', labelHe: 'מו״פ', shortcut: '6', icon: Cpu },
 ];
 
 export const CommandPanel: React.FC<CommandPanelProps> = ({
@@ -73,7 +79,9 @@ export const CommandPanel: React.FC<CommandPanelProps> = ({
   onBoostResearch,
   onAssignGarrison,
   onInvestStabilization,
+  onAdoptAdvisor,
 }) => {
+  const [cabinetOpen, setCabinetOpen] = useState<boolean>(false);
   const { israel, nations, selectedNationId } = snapshot;
   const selectedNation = nations.find((n) => n.id === selectedNationId) || nations[0];
   const foreignTargets = nations.filter((n) => n.id !== 'israel' && n.relation !== 'CONQUERED');
@@ -83,6 +91,8 @@ export const CommandPanel: React.FC<CommandPanelProps> = ({
   const canSpend = (money: number) => israel.treasury >= money;
 
   const activeTech = INITIAL_TECH_TREE.find((t) => t.id === israel.activeResearchId) || null;
+  const cabinetRecs = israel.activeCabinetRecommendations || [];
+  const adoptedCount = (israel.adoptedAdvisorIdsThisTurn || []).length;
 
   return (
     <div className="flex flex-col h-full bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
@@ -96,6 +106,7 @@ export const CommandPanel: React.FC<CommandPanelProps> = ({
               key={tab.id}
               type="button"
               onClick={() => onChangeTab(tab.id)}
+              title={`${tab.labelHe} (קיצור מקלדת: ${tab.shortcut})`}
               className={`flex flex-col items-center justify-center gap-1 py-2 px-1 text-[11px] font-bold border-b-2 cursor-pointer ${
                 active
                   ? 'border-sky-600 text-sky-700 bg-white'
@@ -107,6 +118,71 @@ export const CommandPanel: React.FC<CommandPanelProps> = ({
             </button>
           );
         })}
+      </div>
+
+      {/* Collapsible 4-Advisor War Cabinet Strip */}
+      <div className="shrink-0 border-b border-slate-200 bg-slate-50/70">
+        <button
+          type="button"
+          onClick={() => setCabinetOpen((v) => !v)}
+          className="w-full px-3.5 py-2 flex items-center justify-between text-xs font-bold text-slate-800 hover:bg-slate-100 cursor-pointer"
+        >
+          <span className="flex items-center gap-1.5">
+            <Users className="w-3.5 h-3.5 text-sky-700" />
+            <span>קבינט המלחמה (4 יועצים)</span>
+          </span>
+          <span className="flex items-center gap-2 text-[11px] text-slate-600 tabular-nums">
+            <span>אומצו החודש: {adoptedCount}/2</span>
+            {cabinetOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </span>
+        </button>
+
+        {cabinetOpen && (
+          <div className="px-3.5 pb-3 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto animate-tabSwap">
+            {cabinetRecs.map((rec) => {
+              const trust = israel.cabinetTrust?.[rec.advisorId] ?? 68;
+              const disabled = rec.adopted || adoptedCount >= 2;
+              return (
+                <div
+                  key={rec.advisorId}
+                  className={`rounded-xl border p-2.5 space-y-1.5 ${
+                    rec.adopted
+                      ? 'bg-emerald-50/70 border-emerald-300'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-extrabold text-slate-900">{rec.advisorNameHe}</span>
+                    <span className="font-mono font-bold text-sky-700 tabular-nums">
+                      אמון {trust}%
+                    </span>
+                  </div>
+                  <div className="text-xs font-bold text-slate-800 leading-tight">{rec.titleHe}</div>
+                  <p className="text-[11px] text-slate-600 leading-snug">{rec.detailHe}</p>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-[10.5px] font-semibold text-emerald-700 leading-tight">
+                      {rec.bonusSummaryHe}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => onAdoptAdvisor(rec.advisorId)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                        rec.adopted
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 cursor-default'
+                          : disabled
+                            ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                            : 'bg-sky-600 hover:bg-sky-700 text-white shadow-xs'
+                      }`}
+                    >
+                      {rec.adopted ? 'אושרה' : 'אמץ הנחיה'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Smooth Tab Body */}
@@ -458,6 +534,8 @@ export const CommandPanel: React.FC<CommandPanelProps> = ({
           <EconomyScoreTab
             israel={israel}
             nations={nations}
+            turnNumber={snapshot.turnNumber}
+            difficulty={snapshot.difficulty}
             stats={stats}
             canSpend={canSpend}
             onChangePolicy={onChangePolicy}

@@ -176,3 +176,45 @@ button:not(:disabled):active {
   box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.14) !important;
 }
 
+@keyframes arcDashFlow {
+  to {
+    stroke-dashoffset: -44;
+  }
+}
+
+.map-arc-flow {
+  pointer-events: none !important;
+  stroke-linecap: round;
+  animation: arcDashFlow 1.65s linear infinite;
+}
+
+.map-arc-ATTACK {
+  filter: drop-shadow(0 0 2px rgba(225, 29, 72, 0.35));
+}
+
+.map-arc-PROXY_FUND {
+  animation-duration: 2.1s;
+}
+
+.map-arc-TRADE_DISRUPT {
+  animation-duration: 1.9s;
+}
+
+.map-arc-ALLY_TRADE {
+  animation-duration: 2.6s;
+}
+
+.map-arc-SELECTED {
+  animation-duration: 1.4s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-arc-flow,
+  .war-shockwave,
+  .war-shockwave-delayed,
+  .war-marker-glow {
+    animation: none !important;
+  }
+}
+
+

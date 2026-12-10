@@ -227,6 +227,11 @@ export const MilitaryTab: React.FC<MilitaryTabProps> = ({
           <div>
             <div className="text-[11px] text-slate-500 tabular-nums">
               יעד נבחר · בהירות מודיעין {clarity}% {clarity < 80 ? '(הערכת טווח)' : '(מדויק)'}
+              {selectedNation.terrainType === 'UNDERGROUND'
+                ? ' · תווך תת־קרקעי'
+                : selectedNation.terrainType === 'DEEP_BUNKERS'
+                  ? ' · בונקרים עמוקים'
+                  : ''}
             </div>
             <div className="text-base font-extrabold text-slate-900">{selectedNation.nameHe}</div>
           </div>
@@ -353,6 +358,11 @@ export const MilitaryTab: React.FC<MilitaryTabProps> = ({
               {matchup.comboActiveHe && (
                 <div className="mt-1 text-[10.5px] font-bold text-emerald-700">
                   {matchup.comboActiveHe}
+                </div>
+              )}
+              {matchup.terrainNoteHe && (
+                <div className="mt-1 text-[10.5px] font-bold text-amber-800">
+                  {matchup.terrainNoteHe}
                 </div>
               )}
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 text-[10.5px] tabular-nums">

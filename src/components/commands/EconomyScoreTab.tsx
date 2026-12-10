@@ -1,12 +1,28 @@
-import React from 'react';
-import { Award, Plus, Minus, Scale, ShieldCheck, AlertTriangle } from 'lucide-react';
-import { EconomicPolicy, IsraelState, Nation } from '../../types/game';
+import React, { useState } from 'react';
+import {
+  Award,
+  Plus,
+  Minus,
+  Scale,
+  ShieldCheck,
+  AlertTriangle,
+  Landmark,
+  SlidersHorizontal,
+  Ship,
+} from 'lucide-react';
+import { DifficultyLevel, EconomicPolicy, IsraelState, Nation } from '../../types/game';
 import { ECONOMIC_POLICY_CONFIG, ECONOMY_PROJECTS } from '../../data/middleEastData';
-import { DerivedIsraelStats } from '../../engine/gameEngine';
+import {
+  computeCreditRating,
+  DerivedIsraelStats,
+  simulateWhatIfCashflow,
+} from '../../engine/gameEngine';
 
 interface EconomyScoreTabProps {
   israel: IsraelState;
   nations: Nation[];
+  turnNumber: number;
+  difficulty: DifficultyLevel;
   stats: DerivedIsraelStats;
   canSpend: (money: number) => boolean;
   onChangePolicy: (policy: EconomicPolicy) => void;
@@ -20,6 +36,8 @@ const POLICIES: EconomicPolicy[] = ['GROWTH', 'BALANCED', 'WAR_ECONOMY'];
 export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
   israel,
   nations,
+  turnNumber,
+  difficulty,
   stats,
   canSpend,
   onChangePolicy,
@@ -27,7 +45,18 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
   onAssignGarrison,
   onInvestStabilization,
 }) => {
+  const [simPolicy, setSimPolicy] = useState<EconomicPolicy>(israel.economicPolicy || 'BALANCED');
+  const [simToggleReserve, setSimToggleReserve] = useState<boolean>(false);
+
   const conqueredTerritories = nations.filter((n) => n.relation === 'CONQUERED');
+  const creditSummary = computeCreditRating(israel, stats);
+  const whatIf = simulateWhatIfCashflow(israel, nations, turnNumber, difficulty, {
+    policy: simPolicy,
+    toggleReserve: simToggleReserve,
+  });
+
+  const legitimacyPct = israel.legitimacy ?? 78;
+  const disruptionTurns = israel.tradeDisruptionTurnsLeft ?? 0;
 
   return (
     <div className="space-y-3.5">
@@ -66,6 +95,77 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Sovereign Credit Rating (Display-only) & International Legitimacy */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
+          <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+            <span className="flex items-center gap-1.5">
+              <Landmark className="w-3.5 h-3.5 text-sky-700" />
+              דירוג אשראי ריבוני
+            </span>
+            <span
+              className={`font-mono text-sm font-black ${
+                creditSummary.tone === 'positive'
+                  ? 'text-emerald-700'
+                  : creditSummary.tone === 'negative'
+                    ? 'text-rose-700'
+                    : 'text-amber-700'
+              }`}
+            >
+              {creditSummary.rating}
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-600 leading-snug">{creditSummary.outlookHe}</p>
+        </div>
+
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 tabular-nums">
+          <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+            <span>לגיטימציה בינלאומית</span>
+            <span
+              className={
+                legitimacyPct >= 60
+                  ? 'text-emerald-700'
+                  : legitimacyPct >= 45
+                    ? 'text-amber-700'
+                    : 'text-rose-700'
+              }
+            >
+              {legitimacyPct}%
+            </span>
+          </div>
+          <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden">
+            <div
+              className={`h-full transition-all duration-200 ${
+                legitimacyPct >= 60
+                  ? 'bg-emerald-600'
+                  : legitimacyPct >= 45
+                    ? 'bg-amber-500'
+                    : 'bg-rose-600'
+              }`}
+              style={{ width: `${legitimacyPct}%` }}
+            />
+          </div>
+          <p className="text-[10.5px] text-slate-600">
+            מתחת ל-45% שכנות מתונות עלולות לצנן קשרים ומסדרונות סחר.
+          </p>
+        </div>
+      </div>
+
+      {/* Red Sea Trade Disruption Warning (Yemen Proxy Maritime Action) */}
+      {disruptionTurns > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 flex items-start gap-2 text-xs text-amber-950">
+          <Ship className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold">
+              שיבוש סחר בים סוף פעיל (-{israel.tradeDisruptionPct}% להכנסות סחר, עוד {disruptionTurns} חודשים)
+            </div>
+            <div className="text-[11px] text-amber-900 mt-0.5">
+              הטלת סגר ימי או תקיפת סייבר על תימן תסיר מיידית את השיבוש.
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Economic Policy Switcher with Asymmetric Ramp Indicator */}
       <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
@@ -106,6 +206,78 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
             חודש הסתגלות אסימטרי: יתרונות המדיניות החדשה פועלים החודש ב-50% והעלויות ב-100%, ובחודש הבא יבשילו ל-100%.
           </div>
         )}
+      </div>
+
+      {/* Pre-Turn What-If Cashflow Simulator (pure preview, never mutates live state) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
+        <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800">
+          <span className="flex items-center gap-1.5">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-sky-600" />
+            סימולטור "מה אם?" לתזרים החודשי
+          </span>
+          <span className="text-[10.5px] text-slate-500">תצוגה מקדימה בלבד</span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {POLICIES.map((pol) => (
+            <button
+              key={`sim-${pol}`}
+              type="button"
+              onClick={() => setSimPolicy(pol)}
+              className={`px-2 py-1 rounded-md text-[11px] font-semibold border cursor-pointer ${
+                simPolicy === pol
+                  ? 'bg-slate-900 border-slate-950 text-white'
+                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              {ECONOMIC_POLICY_CONFIG[pol].labelHe}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setSimToggleReserve((v) => !v)}
+            className={`px-2 py-1 rounded-md text-[11px] font-semibold border cursor-pointer ${
+              simToggleReserve
+                ? 'bg-amber-600 border-amber-700 text-white'
+                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {israel.reserveMobilizedTurns > 0 ? 'הדמה שחרור צו 8' : 'הדמה הפעלת צו 8'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1.5 text-center tabular-nums text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2">
+          <div>
+            <span className="text-slate-500 block">הכנסה</span>
+            <span className="font-bold text-emerald-700">+{whatIf.grossIncome}</span>
+          </div>
+          <div>
+            <span className="text-slate-500 block">תחזוקה</span>
+            <span className="font-bold text-rose-700">-{whatIf.upkeepPerTurn}</span>
+          </div>
+          <div>
+            <span className="text-slate-500 block">תזרים צפוי</span>
+            <span
+              className={`font-bold ${
+                whatIf.netCashFlow >= 0 ? 'text-sky-700' : 'text-rose-700'
+              }`}
+            >
+              {whatIf.netCashFlow >= 0 ? '+' : ''}
+              {whatIf.netCashFlow}
+            </span>
+          </div>
+          <div>
+            <span className="text-slate-500 block">הפרש מהמצב</span>
+            <span
+              className={`font-bold ${
+                whatIf.deltaFromCurrent >= 0 ? 'text-emerald-700' : 'text-rose-700'
+              }`}
+            >
+              {whatIf.deltaFromCurrent >= 0 ? '+' : ''}
+              {whatIf.deltaFromCurrent}
+            </span>
+          </div>
+        </div>
       </div>
 
       {/* Monthly Cashflow & S-Curve Breakdown */}

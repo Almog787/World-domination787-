@@ -7,6 +7,7 @@ import {
   Nation,
   TechNode,
 } from '../types/game';
+import { createSeedFromDifficulty } from '../engine/prng';
 import { MIDDLE_EAST_BOUNDARIES } from './middleEastBoundaries';
 
 /**
@@ -254,6 +255,10 @@ export function createInitialIsraelState(difficulty: DifficultyLevel): IsraelSta
     researchPoints: 20,
     baseResearchPerTurn: 18,
     stability: 85,
+    legitimacy: 78,
+    rngSeed: createSeedFromDifficulty(difficulty),
+    tradeDisruptionTurnsLeft: 0,
+    tradeDisruptionPct: 0,
     economicPolicy: 'BALANCED',
     lastPolicyChangeTurn: -10,
     armorBrigades: difficulty === 'BALANCED' ? 14 : 12,
@@ -301,6 +306,19 @@ export function createInitialIsraelState(difficulty: DifficultyLevel): IsraelSta
       strategicThreatClock: 10,
     },
     recentCrisisIds: [],
+    cabinetTrust: {
+      IDF_CHIEF: 70,
+      MOSSAD_HEAD: 70,
+      FINANCE_MINISTER: 68,
+      FOREIGN_MINISTER: 68,
+    },
+    storyletState: {
+      tags: [],
+      cooldowns: {},
+      triggerCounts: {},
+    },
+    activeCabinetRecommendations: [],
+    adoptedAdvisorIdsThisTurn: [],
   };
 }
 
@@ -342,6 +360,8 @@ export function createInitialNations(difficulty: DifficultyLevel): Nation[] {
       descriptionHe:
         'מדינת ישראל הריבונית בגבולותיה המאוחדים — כולל יהודה ושומרון (אריאל, כפר תפוח, חברון וקריית ארבע), ירושלים, רמת הגולן, המרכז והנגב.',
       threatTendency: 'LOW',
+      terrainType: 'CONVENTIONAL',
+      aiPersonality: 'DEFENSIVE_PARTNER',
     },
     {
       id: 'gaza',
@@ -375,6 +395,8 @@ export function createInitialNations(difficulty: DifficultyLevel): Nation[] {
       neighbors: ['israel', 'egypt'],
       descriptionHe: 'מובלעת עוינת בדרום-מערב המשגרת רקטות ומהווה חזית ביטחונית קרובה.',
       threatTendency: 'HIGH',
+      terrainType: 'UNDERGROUND',
+      aiPersonality: 'PROXY_CELL',
     },
     {
       id: 'lebanon',
@@ -408,6 +430,8 @@ export function createInitialNations(difficulty: DifficultyLevel): Nation[] {
       neighbors: ['israel', 'syria'],
       descriptionHe: 'חזית הצפון — מאגר רקטות, מערכי מנהרות ואיום מתמשך על הגליל וחיפה.',
       threatTendency: 'HIGH',
+      terrainType: 'UNDERGROUND',
+      aiPersonality: 'PROXY_CELL',
     },
     {
       id: 'syria',
@@ -441,6 +465,8 @@ export function createInitialNations(difficulty: DifficultyLevel): Nation[] {
       neighbors: ['israel', 'lebanon', 'jordan', 'iraq', 'turkey'],
       descriptionHe: 'ציר צפון-מזרחי אסטרטגי עם מערכות נ״מ וצירי הברחה מאיראן ועיראק.',
       threatTendency: 'HIGH',
+      terrainType: 'CONVENTIONAL',
+      aiPersonality: 'REGIONAL_RIVAL',
     },
     {
       id: 'jordan',
@@ -474,6 +500,8 @@ export function createInitialNations(difficulty: DifficultyLevel): Nation[] {
       neighbors: ['israel', 'syria', 'iraq', 'saudi'],
       descriptionHe: 'ממלכה שכנה לאורך הגבול המזרחי עם הסכם שלום קיים ואינטרסים ביטחוניים משותפים.',
       threatTendency: 'LOW',
+      terrainType: 'CONVENTIONAL',
+      aiPersonality: 'MODERATE_NEIGHBOR',
     },
     {
       id: 'egypt',
@@ -507,6 +535,8 @@ export function createInitialNations(difficulty: DifficultyLevel): Nation[] {
       neighbors: ['israel', 'gaza', 'saudi'],
       descriptionHe: 'מעצמה צבאית גדולה בדרום-מערב ושליטה בתעלת סואץ ובחצי האי סיני.',
       threatTendency: 'MEDIUM',
+      terrainType: 'CONVENTIONAL',
+      aiPersonality: 'MODERATE_NEIGHBOR',
     },
     {
       id: 'iraq',
@@ -540,6 +570,8 @@ export function createInitialNations(difficulty: DifficultyLevel): Nation[] {
       neighbors: ['syria', 'jordan', 'saudi', 'iran', 'turkey'],
       descriptionHe: 'מדינה עשירה בנפט בין איראן לסוריה, המשמשת מסדרון יבשתי למיליציות וטילים.',
       threatTendency: 'MEDIUM',
+      terrainType: 'CONVENTIONAL',
+      aiPersonality: 'REGIONAL_RIVAL',
     },
     {
       id: 'saudi',
@@ -573,6 +605,8 @@ export function createInitialNations(difficulty: DifficultyLevel): Nation[] {
       neighbors: ['jordan', 'egypt', 'iraq', 'uae', 'yemen'],
       descriptionHe: 'ענקית נפט וכלכלה בחצי האי ערב — פוטנציאל להסכם אברהם היסטורי או למערכה מרכזית.',
       threatTendency: 'LOW',
+      terrainType: 'CONVENTIONAL',
+      aiPersonality: 'MODERATE_NEIGHBOR',
     },
     {
       id: 'uae',
@@ -606,6 +640,8 @@ export function createInitialNations(difficulty: DifficultyLevel): Nation[] {
       neighbors: ['saudi', 'iran'],
       descriptionHe: 'שותפה אסטרטגית בהסכמי אברהם עם מסחר טכנולוגי, הון ומערכי הגנה משותפים.',
       threatTendency: 'LOW',
+      terrainType: 'CONVENTIONAL',
+      aiPersonality: 'DEFENSIVE_PARTNER',
     },
     {
       id: 'turkey',
@@ -639,6 +675,8 @@ export function createInitialNations(difficulty: DifficultyLevel): Nation[] {
       neighbors: ['syria', 'iraq', 'iran'],
       descriptionHe: 'מעצמה צפונית בעלת תעשייה צבאית מפותחת, צי אווירי גדול והשפעה אזורית.',
       threatTendency: 'MEDIUM',
+      terrainType: 'CONVENTIONAL',
+      aiPersonality: 'MODERATE_NEIGHBOR',
     },
     {
       id: 'iran',
@@ -672,6 +710,8 @@ export function createInitialNations(difficulty: DifficultyLevel): Nation[] {
       neighbors: ['turkey', 'iraq', 'uae'],
       descriptionHe: 'היריבה האסטרטגית המרכזית במזרח — תוכנית טילים בליסטיים, כטב״מים וגרעין.',
       threatTendency: 'HIGH',
+      terrainType: 'DEEP_BUNKERS',
+      aiPersonality: 'STRATEGIC_PATRON',
     },
     {
       id: 'yemen',
@@ -705,6 +745,8 @@ export function createInitialNations(difficulty: DifficultyLevel): Nation[] {
       neighbors: ['saudi'],
       descriptionHe: 'איום ימי ובליסטי על נתיבי השיט בים סוף והגישה לאילת.',
       threatTendency: 'HIGH',
+      terrainType: 'CONVENTIONAL',
+      aiPersonality: 'PROXY_CELL',
     },
   ];
 }

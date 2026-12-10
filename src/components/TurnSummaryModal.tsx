@@ -126,19 +126,44 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 col-span-2 sm:col-span-1">
               <div className="flex items-center gap-1 text-[11px] text-amber-800 font-bold mb-1">
                 <Award className="w-3.5 h-3.5" />
-                <span>ניקוד לאומי</span>
+                <span>ניקוד ודירוג</span>
               </div>
-              <div className="text-base font-extrabold text-slate-900">{report.scoreAfter ?? 0}</div>
-              <div
-                className={`text-xs font-bold mt-0.5 ${
-                  (report.scoreDelta ?? 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'
-                }`}
-              >
-                {(report.scoreDelta ?? 0) >= 0 ? '+' : ''}
-                {report.scoreDelta ?? 0} החודש
+              <div className="text-base font-extrabold text-slate-900">
+                {report.scoreAfter ?? 0}{' '}
+                {report.creditRating ? (
+                  <span className="text-xs font-mono text-sky-700">({report.creditRating})</span>
+                ) : null}
+              </div>
+              <div className="flex items-center justify-between text-xs font-bold mt-0.5">
+                <span className={(report.scoreDelta ?? 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                  {(report.scoreDelta ?? 0) >= 0 ? '+' : ''}
+                  {report.scoreDelta ?? 0}
+                </span>
+                {report.legitimacyAfter !== undefined && (
+                  <span className="text-slate-600">לגיטימציה: {report.legitimacyAfter}%</span>
+                )}
               </div>
             </div>
           </div>
+
+          {/* Telegraphed Next-Turn Intelligence */}
+          {report.telegraphedIntents && report.telegraphedIntents.length > 0 && (
+            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-1.5">
+              <div className="text-xs font-bold text-amber-900">
+                מודיעין מקדים לתור הבא ({report.telegraphedIntents.length} איתותים)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
+                {report.telegraphedIntents.slice(0, 4).map((intent) => (
+                  <div
+                    key={intent.nationId}
+                    className="bg-white border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium text-slate-800"
+                  >
+                    {intent.summaryHe}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Combined Arms Synergies & Dynamic Balance Notices */}
           {((report.activeSynergies && report.activeSynergies.length > 0) ||

@@ -18,13 +18,22 @@ import {
   SEA_LABELS,
   SURROUNDING_LANDMASSES,
 } from '../data/middleEastBasemap';
-import { CommandTab, DiplomaticRelation, Nation } from '../types/game';
+import {
+  CommandTab,
+  DiplomaticRelation,
+  MapArcFlow,
+  MapChoroplethMode,
+  Nation,
+  TelegraphedIntent,
+} from '../types/game';
 import { formatIntelRange, isNationAdjacentToControlled } from '../engine/gameEngine';
 
 interface MiddleEastMapProps {
   nations: Nation[];
   selectedNationId: string;
   airDefenseLevel: number;
+  mapArcFlows?: MapArcFlow[];
+  telegraphedIntents?: TelegraphedIntent[];
   onSelectNation: (nationId: string) => void;
   onQuickTabJump?: (tab: CommandTab) => void;
 }
@@ -39,6 +48,13 @@ const MAP_MAX_BOUNDS: L.LatLngBoundsExpression = [
 ];
 
 type MapLayerMode = 'atlas' | 'tactical' | 'osm';
+
+const CHOROPLETH_MODES: { id: MapChoroplethMode; labelHe: string }[] = [
+  { id: 'DIPLOMATIC', labelHe: 'מדיני' },
+  { id: 'INTEL_FOG', labelHe: 'ערפל מודיעין' },
+  { id: 'THREAT_PROXY', labelHe: 'איום וציר' },
+  { id: 'ECONOMY_INTEGRATION', labelHe: 'כלכלה וייצוב' },
+];
 
 const RELATION_LABELS_HE: Record<DiplomaticRelation, string> = {
   SOVEREIGN: 'ריבונות ישראלית מלאה',
@@ -60,60 +76,168 @@ const RELATION_TEXT_COLOR: Record<DiplomaticRelation, string> = {
   WAR: 'text-rose-700',
 };
 
+/**
+ * Samples a curved quadratic Bézier polyline between two geographic points.
+ * Uses a perpendicular normal offset; flips sign on dominant East-West axes
+ * when perpLat < 0 so East-West corridors (e.g. Israel-Iran) arc cleanly northward.
+ */
+function sampleQuadraticBezierLatLngs(
+  from: { lat: number; lng: number },
+  to: { lat: number; lng: number },
+  curvature = 0.22,
+  segments = 24
+): [number, number][] {
+  const dLat = to.lat - from.lat;
+  const dLng = to.lng - from.lng;
+  const midLat = (from.lat + to.lat) * 0.5;
+  const midLng = (from.lng + to.lng) * 0.5;
+
+  let perpLat = -dLng * curvature;
+  let perpLng = dLat * curvature;
+
+  if (Math.abs(dLng) > Math.abs(dLat) && perpLat < 0) {
+    perpLat = -perpLat;
+    perpLng = -perpLng;
+  }
+
+  const ctrlLat = midLat + perpLat;
+  const ctrlLng = midLng + perpLng;
+
+  const pts: [number, number][] = [];
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    const inv = 1 - t;
+    const lat = inv * inv * from.lat + 2 * inv * t * ctrlLat + t * t * to.lat;
+    const lng = inv * inv * from.lng + 2 * inv * t * ctrlLng + t * t * to.lng;
+    pts.push([lat, lng]);
+  }
+  return pts;
+}
+
 function getPolygonStyle(
-  relation: DiplomaticRelation,
+  nation: Nation,
   isSelected: boolean,
   isHovered: boolean,
   zoom: number,
   warPulseOn: boolean,
-  layerMode: MapLayerMode
+  layerMode: MapLayerMode,
+  choroplethMode: MapChoroplethMode
 ): L.PathOptions {
   let fill = '#64748b';
   let stroke = '#334155';
 
-  switch (relation) {
-    case 'SOVEREIGN':
-      fill = '#2563eb';
-      stroke = '#1d4ed8';
-      break;
-    case 'CONQUERED':
+  if (choroplethMode === 'INTEL_FOG') {
+    if (nation.id === 'israel' || nation.relation === 'CONQUERED') {
       fill = '#0284c7';
       stroke = '#0369a1';
-      break;
-    case 'ALLIED':
-      fill = '#059669';
-      stroke = '#047857';
-      break;
-    case 'PEACE':
+    } else {
+      const clarity = nation.intelClarityPct ?? 45;
+      if (clarity >= 85 || nation.spyNetworkPlanted) {
+        fill = '#10b981';
+        stroke = '#047857';
+      } else if (clarity >= 60) {
+        fill = '#0ea5e9';
+        stroke = '#0369a1';
+      } else if (clarity >= 40) {
+        fill = '#f59e0b';
+        stroke = '#b45309';
+      } else {
+        fill = '#475569';
+        stroke = '#1e293b';
+      }
+    }
+  } else if (choroplethMode === 'THREAT_PROXY') {
+    if (nation.id === 'israel') {
+      fill = '#2563eb';
+      stroke = '#1d4ed8';
+    } else if (nation.relation === 'CONQUERED') {
+      fill = '#0284c7';
+      stroke = '#0369a1';
+    } else if (nation.aiPersonality === 'STRATEGIC_PATRON' || nation.relation === 'WAR') {
+      fill = '#e11d48';
+      stroke = warPulseOn ? '#881337' : '#be123c';
+    } else if (nation.aiPersonality === 'PROXY_CELL' || nation.relation === 'HOSTILE') {
+      fill = '#ea580c';
+      stroke = '#c2410c';
+    } else if (nation.relation === 'ALLIED' || nation.relation === 'PEACE') {
       fill = '#0d9488';
       stroke = '#0f766e';
-      break;
-    case 'NEUTRAL':
+    } else {
       fill = '#64748b';
       stroke = '#475569';
-      break;
-    case 'HOSTILE':
-      fill = '#d97706';
-      stroke = '#b45309';
-      break;
-    case 'WAR':
-      fill = '#e11d48';
-      stroke = warPulseOn ? '#9f1239' : '#f43f5e';
-      break;
+    }
+  } else if (choroplethMode === 'ECONOMY_INTEGRATION') {
+    if (nation.id === 'israel') {
+      fill = '#1d4ed8';
+      stroke = '#1e3a8a';
+    } else if (nation.relation === 'CONQUERED') {
+      const pac = nation.pacificationProgress ?? 0.15;
+      if (pac >= 0.75) {
+        fill = '#059669';
+        stroke = '#047857';
+      } else if (pac >= 0.45) {
+        fill = '#0284c7';
+        stroke = '#0369a1';
+      } else {
+        fill = '#d97706';
+        stroke = '#b45309';
+      }
+    } else if (nation.tradeCorridorActive) {
+      fill = '#10b981';
+      stroke = '#047857';
+    } else if (nation.gdpPerTurn >= 25) {
+      fill = '#eab308';
+      stroke = '#a16207';
+    } else {
+      fill = '#94a3b8';
+      stroke = '#475569';
+    }
+  } else {
+    // Classic DIPLOMATIC mode
+    switch (nation.relation) {
+      case 'SOVEREIGN':
+        fill = '#2563eb';
+        stroke = '#1d4ed8';
+        break;
+      case 'CONQUERED':
+        fill = '#0284c7';
+        stroke = '#0369a1';
+        break;
+      case 'ALLIED':
+        fill = '#059669';
+        stroke = '#047857';
+        break;
+      case 'PEACE':
+        fill = '#0d9488';
+        stroke = '#0f766e';
+        break;
+      case 'NEUTRAL':
+        fill = '#64748b';
+        stroke = '#475569';
+        break;
+      case 'HOSTILE':
+        fill = '#d97706';
+        stroke = '#b45309';
+        break;
+      case 'WAR':
+        fill = '#e11d48';
+        stroke = warPulseOn ? '#9f1239' : '#f43f5e';
+        break;
+    }
   }
 
   const baseWeight = Math.max(1.7, Math.min(3.4, zoom * 0.36));
-  const warOpacityBoost = relation === 'WAR' && warPulseOn ? 0.14 : 0;
-  const baseFillBoost = layerMode === 'osm' ? 0 : 0.09;
+  const warOpacityBoost = nation.relation === 'WAR' && warPulseOn ? 0.14 : 0;
+  const baseFillBoost = layerMode === 'osm' ? 0 : 0.1;
 
   return {
     fillColor: fill,
     color: isSelected ? '#0f172a' : stroke,
     fillOpacity: Math.min(
-      0.55,
-      (isSelected ? 0.34 : isHovered ? 0.28 : 0.21) + baseFillBoost + warOpacityBoost
+      0.58,
+      (isSelected ? 0.36 : isHovered ? 0.29 : 0.22) + baseFillBoost + warOpacityBoost
     ),
-    opacity: isSelected ? 1 : relation === 'WAR' ? 0.96 : 0.9,
+    opacity: isSelected ? 1 : nation.relation === 'WAR' ? 0.96 : 0.9,
     weight: isSelected ? baseWeight + 1.5 : isHovered ? baseWeight + 0.7 : baseWeight,
     lineJoin: 'round',
     lineCap: 'round',
@@ -132,12 +256,15 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
   nations,
   selectedNationId,
   airDefenseLevel,
+  mapArcFlows = [],
+  telegraphedIntents = [],
   onSelectNation,
   onQuickTabJump,
 }) => {
   const [mapMode, setMapMode] = useState<'REGION' | 'ISRAEL_ZOOM'>('REGION');
   const [cameraTrigger, setCameraTrigger] = useState<number>(0);
   const [mapTypeId, setMapTypeId] = useState<MapLayerMode>('atlas');
+  const [choroplethMode, setChoroplethMode] = useState<MapChoroplethMode>('DIPLOMATIC');
   const [showDefenseLayer, setShowDefenseLayer] = useState<boolean>(true);
   const [showSettlementLabels, setShowSettlementLabels] = useState<boolean>(false);
   const [currentZoom, setCurrentZoom] = useState<number>(REGION_ZOOM);
@@ -146,6 +273,8 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const canvasRendererRef = useRef<L.Canvas | null>(null);
+  const arcsSvgRendererRef = useRef<L.SVG | null>(null);
   const osmTileLayerRef = useRef<L.TileLayer | null>(null);
   const basemapGroupRef = useRef<L.LayerGroup | null>(null);
   const polygonsGroupRef = useRef<L.LayerGroup | null>(null);
@@ -176,6 +305,16 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
     () => nations.filter((n) => n.id === 'israel' || n.relation === 'CONQUERED').length,
     [nations]
   );
+
+  const telegraphedByNationId = useMemo(() => {
+    const map = new Map<string, TelegraphedIntent>();
+    for (const item of telegraphedIntents) {
+      if (!map.has(item.nationId)) {
+        map.set(item.nationId, item);
+      }
+    }
+    return map;
+  }, [telegraphedIntents]);
 
   const hasWarNations = useMemo(() => nations.some((n) => n.relation === 'WAR'), [nations]);
 
@@ -226,6 +365,13 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
     radarPane.style.zIndex = '450';
     radarPane.style.pointerEvents = 'none';
 
+    const arcsPane = map.createPane('arcsPane');
+    arcsPane.style.zIndex = '460';
+    arcsPane.style.pointerEvents = 'none';
+
+    canvasRendererRef.current = L.canvas({ padding: 0.5 });
+    arcsSvgRendererRef.current = L.svg({ pane: 'arcsPane' });
+
     L.control.zoom({ position: 'topleft' }).addTo(map);
     L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(map);
 
@@ -259,6 +405,8 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
       resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
+      canvasRendererRef.current = null;
+      arcsSvgRendererRef.current = null;
       osmTileLayerRef.current = null;
       basemapGroupRef.current = null;
       polygonsGroupRef.current = null;
@@ -289,14 +437,12 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
     const isTactical = mapTypeId === 'tactical';
     const isOsm = mapTypeId === 'osm';
 
-    // Always draw built-in vector landmasses, waterways, and graticule (works offline / instant fallback)
     const landFill = isTactical ? '#f8fafc' : '#f4efe3';
     const landStroke = isTactical ? '#94a3b8' : '#b7c2cd';
     const waterColor = isTactical ? '#bae6fd' : '#c7e2f8';
     const riverColor = isTactical ? '#7dd3fc' : '#8ecae6';
     const gridColor = isTactical ? '#cbd5e1' : '#b6d2e8';
 
-    // Subtle cartographic graticule every 5 degrees
     for (let lat = 10; lat <= 45; lat += 5) {
       L.polyline(
         [
@@ -330,7 +476,6 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
       ).addTo(basemapGroup);
     }
 
-    // Surrounding geographic landmasses (Africa, Europe, Cyprus, Caucasus, Central Asia, Oman)
     SURROUNDING_LANDMASSES.forEach((land) => {
       const rings: L.LatLngExpression[][] = land.rings.map((r) =>
         r.map((p) => [p.lat, p.lng] as [number, number])
@@ -347,7 +492,6 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
       }).addTo(basemapGroup);
     });
 
-    // Solid terrain under-fill beneath Middle East nations in built-in vector modes
     if (!isOsm) {
       Object.values(MIDDLE_EAST_BOUNDARIES).forEach((territoryPolygons) => {
         const rings: L.LatLngExpression[][] = territoryPolygons.map((ring) =>
@@ -364,7 +508,6 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
       });
     }
 
-    // Inland lakes (Kinneret, Dead Sea) & major rivers (Nile, Jordan, Suez, Euphrates, Tigris)
     if (!isOsm) {
       INLAND_WATER_BODIES.forEach((water) => {
         L.polygon(
@@ -429,10 +572,11 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
     map.flyTo(targetCenter, targetZoom, { duration: 0.45 });
   }, [mapMode, cameraTrigger]);
 
-  // Build exact country perimeter polygons once per nation topology
+  // Build exact country perimeter polygons on shared Canvas renderer
   useEffect(() => {
     const group = polygonsGroupRef.current;
-    if (!group) return;
+    const canvasRenderer = canvasRendererRef.current;
+    if (!group || !canvasRenderer) return;
 
     group.clearLayers();
     polygonByIdRef.current.clear();
@@ -442,10 +586,10 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
         ring.map((p) => [p.lat, p.lng] as [number, number])
       );
 
-      // Solid land under-fill in vector modes so nation polygons never show ocean through semi-transparent tint
       const poly = L.polygon(rings, {
+        renderer: canvasRenderer,
         smoothFactor: 0,
-        ...getPolygonStyle(nation.relation, false, false, REGION_ZOOM, false, 'atlas'),
+        ...getPolygonStyle(nation, false, false, REGION_ZOOM, false, 'atlas', 'DIPLOMATIC'),
       });
 
       poly.on('click', () => {
@@ -463,7 +607,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
     });
   }, [nations]);
 
-  // Update polygon colors, border weights, and war pulse cleanly at every zoom/state
+  // Update polygon colors, Choropleth mode, border weights, and war pulse cleanly
   useEffect(() => {
     nations.forEach((nation) => {
       const poly = polygonByIdRef.current.get(nation.id);
@@ -471,13 +615,21 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
       const isSelected = nation.id === selectedNationId;
       const isHovered = nation.id === hoveredId;
       poly.setStyle(
-        getPolygonStyle(nation.relation, isSelected, isHovered, currentZoom, warPulseOn, mapTypeId)
+        getPolygonStyle(
+          nation,
+          isSelected,
+          isHovered,
+          currentZoom,
+          warPulseOn,
+          mapTypeId,
+          choroplethMode
+        )
       );
       if (isSelected || nation.id === 'israel' || nation.relation === 'WAR') {
         poly.bringToFront();
       }
     });
-  }, [nations, selectedNationId, hoveredId, currentZoom, warPulseOn, mapTypeId]);
+  }, [nations, selectedNationId, hoveredId, currentZoom, warPulseOn, mapTypeId, choroplethMode]);
 
   // Game Layer 2: Israel Air-Defense Radar Umbrella
   useEffect(() => {
@@ -508,36 +660,71 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
     });
   }, [showDefenseLayer, airDefenseLevel]);
 
-  // Game Layer 3: Active Attack / Diplomatic Vector
+  // Game Layer 3: Animated SVG Quadratic Bézier Arcs (non-interactive on arcsPane z=460)
   useEffect(() => {
     const group = vectorGroupRef.current;
-    if (!group) return;
+    const arcsSvgRenderer = arcsSvgRendererRef.current;
+    if (!group || !arcsSvgRenderer) return;
     group.clearLayers();
 
-    if (!selectedNation || selectedNation.id === 'israel' || selectedNation.relation === 'CONQUERED') {
-      return;
-    }
+    const nationById = new Map(nations.map((n) => [n.id, n]));
+    const israelCenter = { lat: 31.78, lng: 35.22 };
 
-    const isFriendly =
-      selectedNation.relation === 'ALLIED' || selectedNation.relation === 'PEACE';
+    // 3A. Turn AI / Proxy / Trade disruption animated arcs
+    mapArcFlows.forEach((arc, index) => {
+      const fromNation = nationById.get(arc.fromNationId);
+      const toNation = nationById.get(arc.toNationId);
+      if (!fromNation || !toNation) return;
 
-    L.polyline(
-      [
-        [31.78, 35.22],
-        [selectedNation.centerLatLng.lat, selectedNation.centerLatLng.lng],
-      ],
-      {
-        pane: 'radarPane',
+      const fromPt = arc.fromNationId === 'israel' ? israelCenter : fromNation.centerLatLng;
+      const toPt = arc.toNationId === 'israel' ? israelCenter : toNation.centerLatLng;
+      const curvature = 0.22 + (index % 2) * 0.05;
+      const arcLatLngs = sampleQuadraticBezierLatLngs(fromPt, toPt, curvature, 24);
+
+      const strokeColor =
+        arc.kind === 'ATTACK'
+          ? '#e11d48'
+          : arc.kind === 'PROXY_FUND'
+            ? '#9333ea'
+            : arc.kind === 'TRADE_DISRUPT'
+              ? '#d97706'
+              : '#059669';
+
+      L.polyline(arcLatLngs, {
+        renderer: arcsSvgRenderer,
+        color: strokeColor,
+        opacity: arc.kind === 'ALLY_TRADE' ? 0.55 : 0.85,
+        weight: arc.kind === 'ALLY_TRADE' ? 2 : 2.6,
+        dashArray: '8 6',
+        className: `map-arc-flow map-arc-${arc.kind}`,
+        interactive: false,
+      }).addTo(group);
+    });
+
+    // 3B. Selected target operational vector arc
+    if (selectedNation && selectedNation.id !== 'israel' && selectedNation.relation !== 'CONQUERED') {
+      const isFriendly =
+        selectedNation.relation === 'ALLIED' || selectedNation.relation === 'PEACE';
+      const arcLatLngs = sampleQuadraticBezierLatLngs(
+        israelCenter,
+        selectedNation.centerLatLng,
+        0.22,
+        24
+      );
+
+      L.polyline(arcLatLngs, {
+        renderer: arcsSvgRenderer,
         color: isFriendly ? '#059669' : '#ea580c',
         opacity: 0.92,
-        weight: 2.8,
-        dashArray: isFriendly ? undefined : '7 6',
+        weight: 2.9,
+        dashArray: isFriendly ? '10 6' : '7 6',
+        className: 'map-arc-flow map-arc-SELECTED',
         interactive: false,
-      }
-    ).addTo(group);
-  }, [selectedNation]);
+      }).addTo(group);
+    }
+  }, [nations, selectedNation, mapArcFlows]);
 
-  // Game Layer 4: Minimal Daylight Country Labels + Animated War Beacons
+  // Game Layer 4: Minimal Daylight Country Labels + Animated War Beacons + Telegraphing Markers
   useEffect(() => {
     const group = countryMarkersGroupRef.current;
     if (!group) return;
@@ -551,6 +738,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
       const isSelected = nation.id === selectedNationId;
       const isIsrael = nation.id === 'israel';
       const isWar = nation.relation === 'WAR';
+      const telegraph = telegraphedByNationId.get(nation.id);
 
       const pillClasses = isWar
         ? 'bg-rose-600 text-white border-rose-800 war-marker-glow'
@@ -575,9 +763,23 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
         ? `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="w-3 h-3 text-rose-100 shrink-0"><polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"></polyline><line x1="13" x2="19" y1="19" y2="13"></line><line x1="16" x2="20" y1="16" y2="20"></line><line x1="19" x2="21" y1="21" y2="19"></line><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5"></polyline><line x1="5" x2="9" y1="14" y2="18"></line><line x1="7" x2="4" y1="17" y2="20"></line><line x1="3" x2="5" y1="19" y2="21"></line></svg>`
         : '';
 
-      const warLabelHtml = isWar
-        ? `<span class="text-[9.5px] font-extrabold text-rose-100 whitespace-nowrap">· מלחמה</span>`
-        : '';
+      const telegraphBadgeHtml =
+        telegraph && !isIsrael && nation.relation !== 'CONQUERED'
+          ? `<span title="${escapeHtml(telegraph.summaryHe)}" class="text-[9.5px] font-black px-1 rounded ${
+              telegraph.severity === 'high'
+                ? 'bg-amber-300 text-slate-950'
+                : 'bg-slate-200 text-slate-800'
+            }">!</span>`
+          : '';
+
+      const modeSubTagHtml =
+        choroplethMode === 'INTEL_FOG' && !isIsrael && nation.relation !== 'CONQUERED'
+          ? `<span class="text-[9.5px] opacity-90 font-mono tabular-nums">${nation.intelClarityPct ?? 45}%</span>`
+          : choroplethMode === 'ECONOMY_INTEGRATION' && nation.relation === 'CONQUERED'
+            ? `<span class="text-[9.5px] opacity-95 font-mono tabular-nums">${Math.round((nation.pacificationProgress ?? 0.15) * 100)}%</span>`
+            : isWar
+              ? `<span class="text-[9.5px] font-extrabold text-rose-100 whitespace-nowrap">· מלחמה</span>`
+              : '';
 
       const icon = L.divIcon({
         className: 'custom-map-div-icon',
@@ -586,10 +788,11 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
         html: `
           <div class="relative -translate-x-1/2 -translate-y-1/2 inline-flex items-center justify-center cursor-pointer select-none" dir="rtl">
             ${warRingsHtml}
-            <div class="relative z-10 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border shadow-sm transition-transform duration-150 ${pillClasses}">
+            <div class="relative z-10 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border shadow-sm transition-transform duration-150 ${pillClasses}">
               ${warIconHtml}
               <span class="text-[11px] font-bold whitespace-nowrap">${escapeHtml(nation.nameHe)}</span>
-              ${warLabelHtml}
+              ${modeSubTagHtml}
+              ${telegraphBadgeHtml}
             </div>
           </div>
         `,
@@ -606,9 +809,9 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
 
       marker.addTo(group);
     });
-  }, [nations, selectedNationId, mapMode]);
+  }, [nations, selectedNationId, mapMode, choroplethMode, telegraphedByNationId]);
 
-  // Game Layer 5: Minimal Unified Homeland Settlements (Zoomed View)
+  // Game Layer 5: Minimal Unified Homeland Settlements (Zoomed View - pure visual layer)
   useEffect(() => {
     const group = settlementsGroupRef.current;
     if (!group) return;
@@ -663,9 +866,11 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
     });
   }, [visibleSettlements, showSettlementLabels]);
 
+  const selectedTelegraph = telegraphedByNationId.get(selectedNation.id);
+
   return (
     <div className="relative flex flex-col w-full h-full bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-      {/* Top Daylight Map & Game Layer Toolbar */}
+      {/* Top Daylight Map & Choropleth Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-50 border-b border-slate-200 z-10">
         <div className="flex flex-wrap items-center gap-1.5">
           <button
@@ -674,7 +879,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
               setMapMode('REGION');
               setCameraTrigger((c) => c + 1);
             }}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
               mapMode === 'REGION'
                 ? 'bg-sky-600 text-white shadow-sm'
                 : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
@@ -690,7 +895,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
               setCameraTrigger((c) => c + 1);
               onSelectNation('israel');
             }}
-            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
               mapMode === 'ISRAEL_ZOOM'
                 ? 'bg-blue-700 text-white shadow-sm'
                 : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
@@ -703,7 +908,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
           <button
             type="button"
             onClick={() => setShowDefenseLayer((v) => !v)}
-            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
               showDefenseLayer
                 ? 'bg-sky-100 text-sky-800 border border-sky-300'
                 : 'bg-white border border-slate-200 text-slate-500 hover:bg-slate-100'
@@ -717,7 +922,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
             <button
               type="button"
               onClick={() => setShowSettlementLabels((v) => !v)}
-              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                 showSettlementLabels
                   ? 'bg-slate-800 text-white'
                   : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
@@ -729,27 +934,47 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
           )}
         </div>
 
-        {/* Zero-API Built-in Vector Basemap & Optional OSM Switcher */}
-        <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200">
-          <Layers className="w-3.5 h-3.5 text-slate-400 mx-1.5" />
-          {[
-            { id: 'atlas' as const, labelHe: 'אטלס (ללא API)' },
-            { id: 'tactical' as const, labelHe: 'טקטי' },
-            { id: 'osm' as const, labelHe: 'OSM' },
-          ].map((mode) => (
-            <button
-              key={mode.id}
-              type="button"
-              onClick={() => setMapTypeId(mode.id)}
-              className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
-                mapTypeId === mode.id
-                  ? 'bg-sky-600 text-white'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              {mode.labelHe}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* 4 Choropleth Analytical Views */}
+          <div className="flex items-center gap-0.5 bg-white p-0.5 rounded-lg border border-slate-200">
+            {CHOROPLETH_MODES.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setChoroplethMode(m.id)}
+                className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                  choroplethMode === m.id
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {m.labelHe}
+              </button>
+            ))}
+          </div>
+
+          {/* Zero-API Built-in Vector Basemap & Optional OSM Switcher */}
+          <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200">
+            <Layers className="w-3.5 h-3.5 text-slate-400 mx-1" />
+            {[
+              { id: 'atlas' as const, labelHe: 'אטלס' },
+              { id: 'tactical' as const, labelHe: 'טקטי' },
+              { id: 'osm' as const, labelHe: 'OSM' },
+            ].map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => setMapTypeId(mode.id)}
+                className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                  mapTypeId === mode.id
+                    ? 'bg-sky-600 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {mode.labelHe}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -780,11 +1005,17 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
               </p>
             </div>
             {selectedNation.id !== 'israel' && selectedNation.relation !== 'CONQUERED' && (
-              <span className="text-[11px] font-semibold text-slate-700 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">
+              <span className="text-[11px] font-semibold text-slate-700 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded whitespace-nowrap">
                 {isSelectedAdjacent ? 'גבול משותף' : 'טווח אווירי/ימי'}
               </span>
             )}
           </div>
+
+          {selectedTelegraph && (
+            <div className="mb-2 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
+              מודיעין מקדים: {selectedTelegraph.summaryHe}
+            </div>
+          )}
 
           {selectedNation.id === 'israel' ? (
             <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-200">
@@ -934,34 +1165,93 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
         </div>
       </div>
 
-      {/* Bottom Clean Daylight Map Legend */}
+      {/* Bottom Clean Daylight Map Legend synced to Choropleth Mode */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-700">
-        <div className="flex flex-wrap items-center gap-3.5 font-medium">
-          <span className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-blue-600 inline-block" />
-            ישראל
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-sky-600 inline-block" />
-            נכבש
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 inline-block" />
-            ברית / שלום
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-slate-500 inline-block" />
-            ניטרלי
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-amber-600 inline-block" />
-            עוין
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-rose-600 inline-block" />
-            מלחמה (אנימציה)
-          </span>
-        </div>
+        {choroplethMode === 'INTEL_FOG' ? (
+          <div className="flex flex-wrap items-center gap-3.5 font-medium">
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" />
+              חשיפה מלאה (85%+)
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-sky-500 inline-block" />
+              מודיעין חלקי (60%+)
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-amber-500 inline-block" />
+              ערפל כבד (40%+)
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-slate-600 inline-block" />
+              חוסר בהירות (&lt;40%)
+            </span>
+          </div>
+        ) : choroplethMode === 'THREAT_PROXY' ? (
+          <div className="flex flex-wrap items-center gap-3.5 font-medium">
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-rose-600 inline-block" />
+              איום מרכזי / מלחמה
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-orange-600 inline-block" />
+              שלוחים / עוינות
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-purple-600 inline-block" />
+              קשת מימון ציר
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-teal-600 inline-block" />
+              שלום / ברית
+            </span>
+          </div>
+        ) : choroplethMode === 'ECONOMY_INTEGRATION' ? (
+          <div className="flex flex-wrap items-center gap-3.5 font-medium">
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" />
+              מסדרון סחר / ייצוב 75%+
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-sky-600 inline-block" />
+              ייצוב 45%-74%
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-amber-600 inline-block" />
+              דורש חיל־מצב
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-yellow-500 inline-block" />
+              כלכלה עתירת תל״ג
+            </span>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-3.5 font-medium">
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-blue-600 inline-block" />
+              ישראל
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-sky-600 inline-block" />
+              נכבש
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 inline-block" />
+              ברית / שלום
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-slate-500 inline-block" />
+              ניטרלי
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-amber-600 inline-block" />
+              עוין
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-rose-600 inline-block" />
+              מלחמה
+            </span>
+          </div>
+        )}
         <div className="flex items-center gap-1.5 text-slate-600">
           <Crosshair className="w-3.5 h-3.5 text-sky-600" />
           <span>לחץ על מדינה במפה</span>

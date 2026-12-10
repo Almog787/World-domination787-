@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Shield, Swords, Cpu, TrendingUp, Play, RotateCcw, MapPin } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Shield, Swords, Cpu, TrendingUp, Play, RotateCcw, MapPin, Upload } from 'lucide-react';
 import { DifficultyLevel } from '../types/game';
 
 interface TitleScreenProps {
@@ -7,6 +7,7 @@ interface TitleScreenProps {
   savedTurnNumber?: number;
   onStartNewGame: (difficulty: DifficultyLevel) => void;
   onContinueGame: () => void;
+  onImportSaveFile: (rawJson: string) => void;
 }
 
 const DIFFICULTIES: {
@@ -17,17 +18,17 @@ const DIFFICULTIES: {
   {
     id: 'BALANCED',
     labelHe: 'מאוזן',
-    descHe: 'תקציב פתיחה נדיב (105 מיל׳ ₪) ואיומים אזוריים בקצב מדורג.',
+    descHe: 'תקציב פתיחה נדיב (120 מיל׳ ₪) ואיומים אזוריים בקצב מדורג.',
   },
   {
     id: 'CHALLENGE',
     labelHe: 'אתגר אסטרטגי',
-    descHe: 'תקציב התחלתי מופחת (80 מיל׳ ₪) וצבאות יריבים מחוזקים.',
+    descHe: 'תקציב התחלתי מופחת (95 מיל׳ ₪) וצבאות יריבים מחוזקים.',
   },
   {
     id: 'IRON',
     labelHe: 'מצב ברזל',
-    descHe: 'תקציב מצומצם (65 מיל׳ ₪), התעצמות אויב מהירה ומבחן פיקוד מלא.',
+    descHe: 'תקציב מצומצם (75 מיל׳ ₪), התעצמות אויב מהירה ומבחן פיקוד מלא.',
   },
 ];
 
@@ -36,8 +37,23 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   savedTurnNumber,
   onStartNewGame,
   onContinueGame,
+  onImportSaveFile,
 }) => {
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyLevel>('BALANCED');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onImportSaveFile(reader.result);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
 
   return (
     <div className="animate-screenEnter min-h-screen w-full bg-slate-100 text-slate-900 flex items-center justify-center p-4 sm:p-8 overflow-y-auto">
@@ -69,28 +85,28 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <Swords className="w-5 h-5 text-rose-600 mb-2" />
             <h2 className="text-sm font-bold text-slate-900 mb-1">8 יכולות וסינרגיות</h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              מלאי חימוש חודשי, סינרגיות כוחות משולבים (ל״א + אוויר, סייבר + טילים) ושליטה במכפילי תגובה של היריב.
+              מלאי חימוש חודשי, סינרגיות כוחות משולבים, מתארי תווך (מנהרות ובונקרים) ואיתותי אויב מקדימים.
             </p>
           </div>
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5">
             <Shield className="w-5 h-5 text-sky-600 mb-2" />
-            <h2 className="text-sm font-bold text-slate-900 mb-1">ערפל קרב, ביון והגנה</h2>
+            <h2 className="text-sm font-bold text-slate-900 mb-1">קבינט, מודיעין והגנה</h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              חשיפת מודיעין מדויקת באמצעות רשתות ריגול וסייבר, הגנה אווירית משותפת עם בעלות ברית וכיפת ברזל ומגן אור.
+              4 יועצי קבינט עם הנחיות חודשיות, חשיפת מודיעין, קשתות פעילות במפה וכיפת הגנה אווירית.
             </p>
           </div>
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5">
             <TrendingUp className="w-5 h-5 text-emerald-600 mb-2" />
-            <h2 className="text-sm font-bold text-slate-900 mb-1">כלכלה, תשתיות וחיל־מצב</h2>
+            <h2 className="text-sm font-bold text-slate-900 mb-1">כלכלה, תזרים וייצוב</h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              צמיחה לוגיסטית הנפתחת עם 6 פרויקטי תשתית, מעבר מדיניות אסימטרי והקצאת חטיבות חיל־מצב לייצוב שטחים כבושים.
+              סימולטור "מה אם?" לתזרים, צמיחת S-Curve עם 6 פרויקטי תשתית, לגיטימציה וחיל־מצב.
             </p>
           </div>
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5">
             <Cpu className="w-5 h-5 text-amber-600 mb-2" />
-            <h2 className="text-sm font-bold text-slate-900 mb-1">מו״פ, משברים ותדרוך אמ״ן</h2>
+            <h2 className="text-sm font-bold text-slate-900 mb-1">מו״פ, משברים ו־PWA</h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              10 טכנולוגיות אסטרטגיות, קלפי משבר תלת־חודשיים ותדרוך אמ״ן ודוח שינויים מלא בכל סיום חודש.
+              10 טכנולוגיות אסטרטגיות, תרחישי משבר מותנים (Storylets), ייבוא/ייצוא שמירה ועבודה אופליין.
             </p>
           </div>
         </div>
@@ -142,10 +158,26 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 המשך מערכה שמורה {savedTurnNumber ? `(חודש ${savedTurnNumber})` : ''}
               </button>
             )}
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="flex items-center gap-2 px-4 py-3 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold text-sm border border-slate-300 cursor-pointer"
+            >
+              <Upload className="w-4 h-4 text-sky-600" />
+              ייבוא שמירה (.json)
+            </button>
           </div>
 
           <span className="text-xs text-slate-500 font-medium">
-            השמירה מתבצעת מקומית אוטומטית בדפדפן
+            השמירה מאומתת מקומית אוטומטית בדפדפן
           </span>
         </div>
       </div>
