@@ -261,6 +261,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         </div>
 
+        {/* Mobile App Recommendation Card (visible automatically on mobile / touch devices when not installed) */}
+        <div className="animate-titleStagger title-delay-4">
+          <PWAInstallButton variant="title-card" />
+        </div>
+
         {/* Action Buttons */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 animate-titleStagger title-delay-4">
           <div className="flex flex-wrap items-center gap-3">
