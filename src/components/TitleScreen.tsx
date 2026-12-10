@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Shield, Swords, Cpu, TrendingUp, Play, RotateCcw, MapPin, Upload } from 'lucide-react';
 import { DifficultyLevel } from '../types/game';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleScreenProps {
   hasSavedGame: boolean;
@@ -56,7 +57,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   };
 
   return (
-    <div className="animate-screenEnter min-h-screen w-full bg-slate-100 text-slate-900 flex items-center justify-center p-4 sm:p-8 overflow-y-auto">
+    <div className="animate-screenEnter h-[100dvh] w-full bg-slate-100 text-slate-900 flex items-start sm:items-center justify-center p-4 sm:p-8 overflow-y-auto">
       <div
         className="fixed inset-0 pointer-events-none"
         style={{
@@ -174,6 +175,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <Upload className="w-4 h-4 text-sky-600" />
               ייבוא שמירה (.json)
             </button>
+
+            <PWAInstallButton variant="title" />
           </div>
 
           <span className="text-xs text-slate-500 font-medium">
