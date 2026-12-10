@@ -1,18 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  APILoadingStatus,
-  APIProvider,
-  AdvancedMarker,
-  Circle,
-  ColorScheme,
-  InfoWindow,
-  Map as GoogleMap,
-  Polygon,
-  Polyline,
-  useAdvancedMarkerRef,
-  useApiLoadingStatus,
-  useMap,
-} from '@vis.gl/react-google-maps';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import {
   Crosshair,
   Eye,
@@ -23,12 +11,17 @@ import {
   Swords,
 } from 'lucide-react';
 import { ISRAEL_HOMELAND_SETTLEMENTS } from '../data/middleEastData';
-import { CommandTab, DiplomaticRelation, HomelandSettlement, Nation } from '../types/game';
+import { MIDDLE_EAST_BOUNDARIES } from '../data/middleEastBoundaries';
+import {
+  INLAND_WATER_BODIES,
+  MAJOR_RIVERS,
+  SEA_LABELS,
+  SURROUNDING_LANDMASSES,
+} from '../data/middleEastBasemap';
+import { CommandTab, DiplomaticRelation, Nation } from '../types/game';
 import { formatIntelRange, isNationAdjacentToControlled } from '../engine/gameEngine';
 
 interface MiddleEastMapProps {
-  apiKey: string;
-  mapId: string;
   nations: Nation[];
   selectedNationId: string;
   airDefenseLevel: number;
@@ -36,10 +29,16 @@ interface MiddleEastMapProps {
   onQuickTabJump?: (tab: CommandTab) => void;
 }
 
-const REGION_CENTER = { lat: 30.6, lng: 42.0 };
+const REGION_CENTER: [number, number] = [30.6, 42.0];
 const REGION_ZOOM = 5;
-const ISRAEL_CENTER = { lat: 31.68, lng: 35.16 };
+const ISRAEL_CENTER: [number, number] = [31.68, 35.16];
 const ISRAEL_ZOOM = 8;
+const MAP_MAX_BOUNDS: L.LatLngBoundsExpression = [
+  [8, 12],
+  [47, 68],
+];
+
+type MapLayerMode = 'atlas' | 'tactical' | 'osm';
 
 const RELATION_LABELS_HE: Record<DiplomaticRelation, string> = {
   SOVEREIGN: 'ריבונות ישראלית מלאה',
@@ -66,8 +65,9 @@ function getPolygonStyle(
   isSelected: boolean,
   isHovered: boolean,
   zoom: number,
-  warPulseOn: boolean
-) {
+  warPulseOn: boolean,
+  layerMode: MapLayerMode
+): L.PathOptions {
   let fill = '#64748b';
   let stroke = '#334155';
 
@@ -102,395 +102,33 @@ function getPolygonStyle(
       break;
   }
 
-  const baseWeight = Math.max(1.7, Math.min(3.3, zoom * 0.36));
+  const baseWeight = Math.max(1.7, Math.min(3.4, zoom * 0.36));
   const warOpacityBoost = relation === 'WAR' && warPulseOn ? 0.14 : 0;
+  const baseFillBoost = layerMode === 'osm' ? 0 : 0.09;
 
   return {
     fillColor: fill,
-    strokeColor: isSelected ? '#0f172a' : stroke,
-    fillOpacity: Math.min(0.46, (isSelected ? 0.32 : isHovered ? 0.26 : 0.19) + warOpacityBoost),
-    strokeOpacity: isSelected ? 1 : relation === 'WAR' ? 0.96 : 0.88,
-    strokeWeight: isSelected ? baseWeight + 1.5 : isHovered ? baseWeight + 0.7 : baseWeight,
+    color: isSelected ? '#0f172a' : stroke,
+    fillOpacity: Math.min(
+      0.55,
+      (isSelected ? 0.34 : isHovered ? 0.28 : 0.21) + baseFillBoost + warOpacityBoost
+    ),
+    opacity: isSelected ? 1 : relation === 'WAR' ? 0.96 : 0.9,
+    weight: isSelected ? baseWeight + 1.5 : isHovered ? baseWeight + 0.7 : baseWeight,
+    lineJoin: 'round',
+    lineCap: 'round',
   };
 }
 
-interface SettlementMarkerItemProps {
-  settlement: HomelandSettlement;
-  isSelected: boolean;
-  showLabel: boolean;
-  onSelect: (settlement: HomelandSettlement, marker: google.maps.marker.AdvancedMarkerElement) => void;
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
-
-const SettlementMarkerItem: React.FC<SettlementMarkerItemProps> = ({
-  settlement,
-  isSelected,
-  showLabel,
-  onSelect,
-}) => {
-  const [markerRef, marker] = useAdvancedMarkerRef();
-  const isJerusalem = settlement.id === 'jerusalem';
-
-  return (
-    <AdvancedMarker
-      ref={markerRef}
-      position={{ lat: settlement.lat, lng: settlement.lng }}
-      zIndex={isSelected ? 900 : isJerusalem ? 800 : 650}
-      title={`${settlement.nameHe} · ${settlement.regionHe}`}
-      onClick={() => {
-        if (marker) {
-          onSelect(settlement, marker);
-        }
-      }}
-    >
-      <div className="flex items-center gap-1 cursor-pointer group">
-        <span
-          className={`rounded-full border-2 border-white shadow-sm transition-transform duration-150 group-hover:scale-125 ${
-            isJerusalem
-              ? 'w-3.5 h-3.5 bg-amber-500'
-              : settlement.isMajor
-                ? 'w-2.5 h-2.5 bg-blue-700'
-                : 'w-2 h-2 bg-sky-600'
-          }`}
-        />
-        {showLabel && (
-          <span className="text-[10px] font-bold text-slate-900 bg-white/95 border border-slate-300 px-1.5 py-0.5 rounded whitespace-nowrap shadow-sm">
-            {settlement.nameHe}
-          </span>
-        )}
-      </div>
-    </AdvancedMarker>
-  );
-};
-
-interface MapCameraSyncProps {
-  mapMode: 'REGION' | 'ISRAEL_ZOOM';
-  cameraTrigger: number;
-  onZoomChange: (zoom: number) => void;
-}
-
-const MapCameraSync: React.FC<MapCameraSyncProps> = ({
-  mapMode,
-  cameraTrigger,
-  onZoomChange,
-}) => {
-  const map = useMap();
-
-  useEffect(() => {
-    if (!map) return;
-    const targetCenter = mapMode === 'ISRAEL_ZOOM' ? ISRAEL_CENTER : REGION_CENTER;
-    const targetZoom = mapMode === 'ISRAEL_ZOOM' ? ISRAEL_ZOOM : REGION_ZOOM;
-    if (typeof map.moveCamera === 'function') {
-      map.moveCamera({ center: targetCenter, zoom: targetZoom });
-    } else {
-      map.panTo(targetCenter);
-      map.setZoom(targetZoom);
-    }
-  }, [map, mapMode, cameraTrigger]);
-
-  useEffect(() => {
-    if (!map) return;
-    const listener = map.addListener('zoom_changed', () => {
-      const z = map.getZoom();
-      if (typeof z === 'number') {
-        onZoomChange(z);
-      }
-    });
-    return () => {
-      listener.remove();
-    };
-  }, [map, onZoomChange]);
-
-  return null;
-};
-
-interface GoogleMapGameLayerProps {
-  mapId: string;
-  mapMode: 'REGION' | 'ISRAEL_ZOOM';
-  cameraTrigger: number;
-  mapTypeId: 'roadmap' | 'hybrid' | 'terrain';
-  showDefenseLayer: boolean;
-  showSettlementLabels: boolean;
-  currentZoom: number;
-  nations: Nation[];
-  selectedNationId: string;
-  selectedNation: Nation;
-  airDefenseLevel: number;
-  visibleSettlements: HomelandSettlement[];
-  selectedSettlement: HomelandSettlement | null;
-  settlementAnchor: google.maps.marker.AdvancedMarkerElement | null;
-  onZoomChange: (zoom: number) => void;
-  onSelectNation: (nationId: string) => void;
-  onClearSettlement: () => void;
-  onSelectSettlement: (
-    settlement: HomelandSettlement,
-    marker: google.maps.marker.AdvancedMarkerElement
-  ) => void;
-}
-
-const GoogleMapGameLayer: React.FC<GoogleMapGameLayerProps> = ({
-  mapId,
-  mapMode,
-  cameraTrigger,
-  mapTypeId,
-  showDefenseLayer,
-  showSettlementLabels,
-  currentZoom,
-  nations,
-  selectedNationId,
-  selectedNation,
-  airDefenseLevel,
-  visibleSettlements,
-  selectedSettlement,
-  settlementAnchor,
-  onZoomChange,
-  onSelectNation,
-  onClearSettlement,
-  onSelectSettlement,
-}) => {
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [warPulseOn, setWarPulseOn] = useState<boolean>(false);
-  const apiStatus = useApiLoadingStatus();
-
-  const hasWarNations = useMemo(
-    () => nations.some((n) => n.relation === 'WAR'),
-    [nations]
-  );
-
-  useEffect(() => {
-    if (!hasWarNations) return;
-    const timer = window.setInterval(() => {
-      setWarPulseOn((p) => !p);
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [hasWarNations]);
-
-  const defenseRadiusMeters = useMemo(
-    () => 28000 + airDefenseLevel * 5200,
-    [airDefenseLevel]
-  );
-
-  const strikePolylinePath = useMemo(() => {
-    if (!selectedNation || selectedNation.id === 'israel' || selectedNation.relation === 'CONQUERED') {
-      return null;
-    }
-    return [{ lat: 31.78, lng: 35.22 }, selectedNation.centerLatLng];
-  }, [selectedNation]);
-
-  if (apiStatus === APILoadingStatus.AUTH_FAILURE || apiStatus === APILoadingStatus.FAILED) {
-    return (
-      <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-50 text-slate-700 gap-2">
-        <div className="text-sm font-bold text-amber-700">
-          לא ניתן לטעון את שכבת Google Maps כעת
-        </div>
-        <p className="text-xs text-slate-600 max-w-md leading-relaxed">
-          אירעה שגיאת אימות או חיבור ל-Google Maps Platform. ניתן להמשיך לנהל את המדינה מהפאנל הטקטי.
-        </p>
-      </div>
-    );
-  }
-
-  return (
-    <GoogleMap
-      defaultCenter={REGION_CENTER}
-      defaultZoom={REGION_ZOOM}
-      minZoom={4}
-      maxZoom={14}
-      mapId={mapId}
-      mapTypeId={mapTypeId}
-      colorScheme={ColorScheme.LIGHT}
-      gestureHandling="greedy"
-      streetViewControl={false}
-      mapTypeControl={false}
-      fullscreenControl={false}
-      internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-      className="w-full h-full"
-    >
-      <MapCameraSync
-        mapMode={mapMode}
-        cameraTrigger={cameraTrigger}
-        onZoomChange={onZoomChange}
-      />
-
-      {/* Game Layer 1: Exact High-Resolution Country Perimeter Polygons */}
-      {nations.map((nation) => {
-        const isSelected = nation.id === selectedNationId;
-        const isHovered = nation.id === hoveredId;
-        const style = getPolygonStyle(
-          nation.relation,
-          isSelected,
-          isHovered,
-          currentZoom,
-          warPulseOn
-        );
-
-        return (
-          <Polygon
-            key={`poly-${nation.id}`}
-            paths={nation.territoryPolygons}
-            geodesic={false}
-            fillColor={style.fillColor}
-            fillOpacity={style.fillOpacity}
-            strokeColor={style.strokeColor}
-            strokeOpacity={style.strokeOpacity}
-            strokeWeight={style.strokeWeight}
-            zIndex={nation.id === 'israel' ? 22 : isSelected ? 18 : nation.relation === 'WAR' ? 14 : 6}
-            onClick={() => {
-              onClearSettlement();
-              onSelectNation(nation.id);
-            }}
-            onMouseOver={() => setHoveredId(nation.id)}
-            onMouseOut={() => setHoveredId((prev) => (prev === nation.id ? null : prev))}
-          />
-        );
-      })}
-
-      {/* Game Layer 2: Israel Air-Defense Radar Umbrella */}
-      {showDefenseLayer && (
-        <>
-          <Circle
-            center={{ lat: 32.95, lng: 35.58 }}
-            radius={defenseRadiusMeters}
-            fillColor="#0284c7"
-            fillOpacity={0.09}
-            strokeColor="#0284c7"
-            strokeOpacity={0.48}
-            strokeWeight={1.4}
-            clickable={false}
-            zIndex={12}
-          />
-          <Circle
-            center={{ lat: 31.88, lng: 35.15 }}
-            radius={defenseRadiusMeters}
-            fillColor="#0284c7"
-            fillOpacity={0.11}
-            strokeColor="#0284c7"
-            strokeOpacity={0.54}
-            strokeWeight={1.5}
-            clickable={false}
-            zIndex={12}
-          />
-          <Circle
-            center={{ lat: 31.05, lng: 34.82 }}
-            radius={defenseRadiusMeters}
-            fillColor="#0284c7"
-            fillOpacity={0.09}
-            strokeColor="#0284c7"
-            strokeOpacity={0.48}
-            strokeWeight={1.4}
-            clickable={false}
-            zIndex={12}
-          />
-        </>
-      )}
-
-      {/* Game Layer 3: Active Attack / Diplomatic Vector */}
-      {strikePolylinePath && (
-        <Polyline
-          path={strikePolylinePath}
-          geodesic
-          strokeColor={
-            selectedNation.relation === 'ALLIED' || selectedNation.relation === 'PEACE'
-              ? '#059669'
-              : '#ea580c'
-          }
-          strokeOpacity={0.92}
-          strokeWeight={2.8}
-          zIndex={30}
-        />
-      )}
-
-      {/* Game Layer 4: Minimal Daylight Country Labels + Animated War Beacons */}
-      {nations
-        .filter((n) => (mapMode === 'ISRAEL_ZOOM' ? n.id === 'gaza' || n.id === 'israel' : true))
-        .map((nation) => {
-          const isSelected = nation.id === selectedNationId;
-          const isIsrael = nation.id === 'israel';
-          const isWar = nation.relation === 'WAR';
-
-          return (
-            <AdvancedMarker
-              key={`marker-${nation.id}`}
-              position={nation.centerLatLng}
-              zIndex={isWar ? 780 : isSelected ? 750 : isIsrael ? 600 : 500}
-              onClick={() => {
-                onClearSettlement();
-                onSelectNation(nation.id);
-              }}
-            >
-              <div className="relative flex items-center justify-center cursor-pointer">
-                {isWar && (
-                  <>
-                    <span className="pointer-events-none absolute top-1/2 left-1/2 w-12 h-12 rounded-full border-2 border-rose-600/80 war-shockwave" />
-                    <span className="pointer-events-none absolute top-1/2 left-1/2 w-12 h-12 rounded-full border border-amber-500/75 war-shockwave-delayed" />
-                  </>
-                )}
-
-                <div
-                  className={`relative z-10 flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border shadow-sm transition-transform duration-150 ${
-                    isWar
-                      ? 'bg-rose-600 text-white border-rose-800 war-marker-glow'
-                      : isSelected
-                        ? 'bg-slate-900 text-white border-slate-950 scale-105 shadow-md'
-                        : isIsrael
-                          ? 'bg-blue-700 text-white border-blue-900'
-                          : nation.relation === 'CONQUERED'
-                            ? 'bg-sky-700 text-white border-sky-900'
-                            : nation.relation === 'ALLIED' || nation.relation === 'PEACE'
-                              ? 'bg-emerald-50/95 text-emerald-900 border-emerald-500'
-                              : nation.relation === 'HOSTILE'
-                                ? 'bg-amber-50/95 text-amber-900 border-amber-500'
-                                : 'bg-white/95 text-slate-800 border-slate-300'
-                  }`}
-                >
-                  {isWar && <Swords className="w-3 h-3 text-rose-100 shrink-0" />}
-                  <span className="text-[11px] font-bold whitespace-nowrap">
-                    {nation.nameHe}
-                  </span>
-                  {isWar && (
-                    <span className="text-[9.5px] font-extrabold text-rose-100 whitespace-nowrap">
-                      · מלחמה
-                    </span>
-                  )}
-                </div>
-              </div>
-            </AdvancedMarker>
-          );
-        })}
-
-      {/* Game Layer 5: Minimal Unified Homeland Settlements (Zoomed View) */}
-      {visibleSettlements.map((settlement) => (
-        <SettlementMarkerItem
-          key={settlement.id}
-          settlement={settlement}
-          isSelected={selectedSettlement?.id === settlement.id}
-          showLabel={showSettlementLabels}
-          onSelect={onSelectSettlement}
-        />
-      ))}
-
-      {/* InfoWindow when user clicks a settlement pin */}
-      {selectedSettlement && settlementAnchor && (
-        <InfoWindow anchor={settlementAnchor} onCloseClick={onClearSettlement}>
-          <div className="text-right text-slate-900 min-w-[165px] p-0.5" dir="rtl">
-            <div className="text-xs font-extrabold text-blue-900">
-              {selectedSettlement.nameHe}
-            </div>
-            <div className="text-[11px] text-slate-700 mt-0.5">
-              אזור: {selectedSettlement.regionHe}
-            </div>
-            <div className="text-[10.5px] font-semibold text-blue-700 mt-1">
-              חלק ריבוני ממדינת ישראל
-            </div>
-          </div>
-        </InfoWindow>
-      )}
-    </GoogleMap>
-  );
-};
 
 export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
-  apiKey,
-  mapId,
   nations,
   selectedNationId,
   airDefenseLevel,
@@ -499,14 +137,27 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
 }) => {
   const [mapMode, setMapMode] = useState<'REGION' | 'ISRAEL_ZOOM'>('REGION');
   const [cameraTrigger, setCameraTrigger] = useState<number>(0);
-  const [mapTypeId, setMapTypeId] = useState<'roadmap' | 'hybrid' | 'terrain'>('roadmap');
+  const [mapTypeId, setMapTypeId] = useState<MapLayerMode>('atlas');
   const [showDefenseLayer, setShowDefenseLayer] = useState<boolean>(true);
   const [showSettlementLabels, setShowSettlementLabels] = useState<boolean>(false);
   const [currentZoom, setCurrentZoom] = useState<number>(REGION_ZOOM);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [warPulseOn, setWarPulseOn] = useState<boolean>(false);
 
-  const [selectedSettlement, setSelectedSettlement] = useState<HomelandSettlement | null>(null);
-  const [settlementAnchor, setSettlementAnchor] =
-    useState<google.maps.marker.AdvancedMarkerElement | null>(null);
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const osmTileLayerRef = useRef<L.TileLayer | null>(null);
+  const basemapGroupRef = useRef<L.LayerGroup | null>(null);
+  const polygonsGroupRef = useRef<L.LayerGroup | null>(null);
+  const polygonByIdRef = useRef<Map<string, L.Polygon>>(new Map());
+  const hydroGroupRef = useRef<L.LayerGroup | null>(null);
+  const defenseGroupRef = useRef<L.LayerGroup | null>(null);
+  const vectorGroupRef = useRef<L.LayerGroup | null>(null);
+  const countryMarkersGroupRef = useRef<L.LayerGroup | null>(null);
+  const settlementsGroupRef = useRef<L.LayerGroup | null>(null);
+
+  const onSelectNationRef = useRef(onSelectNation);
+  onSelectNationRef.current = onSelectNation;
 
   const selectedNation = useMemo(
     () => nations.find((n) => n.id === selectedNationId) || nations[0],
@@ -526,6 +177,19 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
     [nations]
   );
 
+  const hasWarNations = useMemo(() => nations.some((n) => n.relation === 'WAR'), [nations]);
+
+  useEffect(() => {
+    if (!hasWarNations) {
+      setWarPulseOn(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setWarPulseOn((p) => !p);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasWarNations]);
+
   const visibleSettlements = useMemo(() => {
     if (mapMode === 'ISRAEL_ZOOM' || currentZoom >= 8) {
       return ISRAEL_HOMELAND_SETTLEMENTS;
@@ -533,18 +197,471 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
     return [];
   }, [mapMode, currentZoom]);
 
-  const handleSettlementSelect = useCallback(
-    (settlement: HomelandSettlement, marker: google.maps.marker.AdvancedMarkerElement) => {
-      setSelectedSettlement(settlement);
-      setSettlementAnchor(marker);
-      onSelectNation('israel');
-    },
-    [onSelectNation]
-  );
+  // Initialize self-contained Leaflet Map once (Zero external API required)
+  useEffect(() => {
+    const container = mapContainerRef.current;
+    if (!container || mapRef.current) return;
 
-  const handleClearSettlement = useCallback(() => {
-    setSelectedSettlement(null);
+    const map = L.map(container, {
+      center: REGION_CENTER,
+      zoom: REGION_ZOOM,
+      minZoom: 4,
+      maxZoom: 13,
+      maxBounds: MAP_MAX_BOUNDS,
+      maxBoundsViscosity: 0.85,
+      zoomControl: false,
+      attributionControl: false,
+      worldCopyJump: false,
+    });
+
+    const basemapPane = map.createPane('basemapPane');
+    basemapPane.style.zIndex = '220';
+    basemapPane.style.pointerEvents = 'none';
+
+    const hydroPane = map.createPane('hydroPane');
+    hydroPane.style.zIndex = '430';
+    hydroPane.style.pointerEvents = 'none';
+
+    const radarPane = map.createPane('radarPane');
+    radarPane.style.zIndex = '450';
+    radarPane.style.pointerEvents = 'none';
+
+    L.control.zoom({ position: 'topleft' }).addTo(map);
+    L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(map);
+
+    const basemapGroup = L.layerGroup().addTo(map);
+    const polygonsGroup = L.layerGroup().addTo(map);
+    const hydroGroup = L.layerGroup().addTo(map);
+    const defenseGroup = L.layerGroup().addTo(map);
+    const vectorGroup = L.layerGroup().addTo(map);
+    const countryMarkersGroup = L.layerGroup().addTo(map);
+    const settlementsGroup = L.layerGroup().addTo(map);
+
+    mapRef.current = map;
+    basemapGroupRef.current = basemapGroup;
+    polygonsGroupRef.current = polygonsGroup;
+    hydroGroupRef.current = hydroGroup;
+    defenseGroupRef.current = defenseGroup;
+    vectorGroupRef.current = vectorGroup;
+    countryMarkersGroupRef.current = countryMarkersGroup;
+    settlementsGroupRef.current = settlementsGroup;
+
+    map.on('zoomend', () => {
+      setCurrentZoom(map.getZoom());
+    });
+
+    const resizeObserver = new ResizeObserver(() => {
+      map.invalidateSize({ animate: false });
+    });
+    resizeObserver.observe(container);
+
+    return () => {
+      resizeObserver.disconnect();
+      map.remove();
+      mapRef.current = null;
+      osmTileLayerRef.current = null;
+      basemapGroupRef.current = null;
+      polygonsGroupRef.current = null;
+      polygonByIdRef.current.clear();
+      hydroGroupRef.current = null;
+      defenseGroupRef.current = null;
+      vectorGroupRef.current = null;
+      countryMarkersGroupRef.current = null;
+      settlementsGroupRef.current = null;
+    };
   }, []);
+
+  // Render Zero-API Built-in Cartographic Vector Basemap + Optional OpenStreetMap Overlay
+  useEffect(() => {
+    const map = mapRef.current;
+    const basemapGroup = basemapGroupRef.current;
+    const hydroGroup = hydroGroupRef.current;
+    if (!map || !basemapGroup || !hydroGroup) return;
+
+    basemapGroup.clearLayers();
+    hydroGroup.clearLayers();
+
+    if (osmTileLayerRef.current) {
+      map.removeLayer(osmTileLayerRef.current);
+      osmTileLayerRef.current = null;
+    }
+
+    const isTactical = mapTypeId === 'tactical';
+    const isOsm = mapTypeId === 'osm';
+
+    // Always draw built-in vector landmasses, waterways, and graticule (works offline / instant fallback)
+    const landFill = isTactical ? '#f8fafc' : '#f4efe3';
+    const landStroke = isTactical ? '#94a3b8' : '#b7c2cd';
+    const waterColor = isTactical ? '#bae6fd' : '#c7e2f8';
+    const riverColor = isTactical ? '#7dd3fc' : '#8ecae6';
+    const gridColor = isTactical ? '#cbd5e1' : '#b6d2e8';
+
+    // Subtle cartographic graticule every 5 degrees
+    for (let lat = 10; lat <= 45; lat += 5) {
+      L.polyline(
+        [
+          [lat, 10],
+          [lat, 70],
+        ],
+        {
+          pane: 'basemapPane',
+          color: gridColor,
+          weight: 0.7,
+          opacity: isOsm ? 0 : 0.45,
+          dashArray: '4 4',
+          interactive: false,
+        }
+      ).addTo(basemapGroup);
+    }
+    for (let lng = 15; lng <= 65; lng += 5) {
+      L.polyline(
+        [
+          [8, lng],
+          [48, lng],
+        ],
+        {
+          pane: 'basemapPane',
+          color: gridColor,
+          weight: 0.7,
+          opacity: isOsm ? 0 : 0.45,
+          dashArray: '4 4',
+          interactive: false,
+        }
+      ).addTo(basemapGroup);
+    }
+
+    // Surrounding geographic landmasses (Africa, Europe, Cyprus, Caucasus, Central Asia, Oman)
+    SURROUNDING_LANDMASSES.forEach((land) => {
+      const rings: L.LatLngExpression[][] = land.rings.map((r) =>
+        r.map((p) => [p.lat, p.lng] as [number, number])
+      );
+      L.polygon(rings, {
+        pane: 'basemapPane',
+        smoothFactor: 0,
+        fillColor: landFill,
+        fillOpacity: isOsm ? 0 : 1,
+        color: landStroke,
+        weight: 1.1,
+        opacity: isOsm ? 0 : 0.9,
+        interactive: false,
+      }).addTo(basemapGroup);
+    });
+
+    // Solid terrain under-fill beneath Middle East nations in built-in vector modes
+    if (!isOsm) {
+      Object.values(MIDDLE_EAST_BOUNDARIES).forEach((territoryPolygons) => {
+        const rings: L.LatLngExpression[][] = territoryPolygons.map((ring) =>
+          ring.map((p) => [p.lat, p.lng] as [number, number])
+        );
+        L.polygon(rings, {
+          pane: 'basemapPane',
+          smoothFactor: 0,
+          fillColor: isTactical ? '#ffffff' : '#faf6ed',
+          fillOpacity: 1,
+          stroke: false,
+          interactive: false,
+        }).addTo(basemapGroup);
+      });
+    }
+
+    // Inland lakes (Kinneret, Dead Sea) & major rivers (Nile, Jordan, Suez, Euphrates, Tigris)
+    if (!isOsm) {
+      INLAND_WATER_BODIES.forEach((water) => {
+        L.polygon(
+          water.ring.map((p) => [p.lat, p.lng] as [number, number]),
+          {
+            pane: 'hydroPane',
+            smoothFactor: 0,
+            fillColor: waterColor,
+            fillOpacity: 0.95,
+            color: '#60a5fa',
+            weight: 1,
+            interactive: false,
+          }
+        ).addTo(hydroGroup);
+      });
+
+      MAJOR_RIVERS.forEach((river) => {
+        L.polyline(
+          river.points.map((p) => [p.lat, p.lng] as [number, number]),
+          {
+            pane: 'hydroPane',
+            color: riverColor,
+            weight: river.weight,
+            opacity: 0.88,
+            interactive: false,
+          }
+        ).addTo(hydroGroup);
+      });
+
+      SEA_LABELS.forEach((sea) => {
+        const icon = L.divIcon({
+          className: 'custom-map-div-icon',
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+          html: `<div class="-translate-x-1/2 -translate-y-1/2 text-[11px] font-semibold tracking-wide text-sky-700/75 whitespace-nowrap pointer-events-none select-none" dir="rtl">${escapeHtml(
+            sea.nameHe
+          )}</div>`,
+        });
+        L.marker([sea.lat, sea.lng], {
+          icon,
+          pane: 'hydroPane',
+          interactive: false,
+        }).addTo(hydroGroup);
+      });
+    } else {
+      const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap',
+        maxZoom: 18,
+      });
+      osmLayer.addTo(map);
+      osmTileLayerRef.current = osmLayer;
+    }
+  }, [mapTypeId]);
+
+  // Camera sync on mode switch
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || cameraTrigger === 0) return;
+
+    const targetCenter = mapMode === 'ISRAEL_ZOOM' ? ISRAEL_CENTER : REGION_CENTER;
+    const targetZoom = mapMode === 'ISRAEL_ZOOM' ? ISRAEL_ZOOM : REGION_ZOOM;
+    map.flyTo(targetCenter, targetZoom, { duration: 0.45 });
+  }, [mapMode, cameraTrigger]);
+
+  // Build exact country perimeter polygons once per nation topology
+  useEffect(() => {
+    const group = polygonsGroupRef.current;
+    if (!group) return;
+
+    group.clearLayers();
+    polygonByIdRef.current.clear();
+
+    nations.forEach((nation) => {
+      const rings: L.LatLngExpression[][] = nation.territoryPolygons.map((ring) =>
+        ring.map((p) => [p.lat, p.lng] as [number, number])
+      );
+
+      // Solid land under-fill in vector modes so nation polygons never show ocean through semi-transparent tint
+      const poly = L.polygon(rings, {
+        smoothFactor: 0,
+        ...getPolygonStyle(nation.relation, false, false, REGION_ZOOM, false, 'atlas'),
+      });
+
+      poly.on('click', () => {
+        onSelectNationRef.current(nation.id);
+      });
+      poly.on('mouseover', () => {
+        setHoveredId(nation.id);
+      });
+      poly.on('mouseout', () => {
+        setHoveredId((prev) => (prev === nation.id ? null : prev));
+      });
+
+      poly.addTo(group);
+      polygonByIdRef.current.set(nation.id, poly);
+    });
+  }, [nations]);
+
+  // Update polygon colors, border weights, and war pulse cleanly at every zoom/state
+  useEffect(() => {
+    nations.forEach((nation) => {
+      const poly = polygonByIdRef.current.get(nation.id);
+      if (!poly) return;
+      const isSelected = nation.id === selectedNationId;
+      const isHovered = nation.id === hoveredId;
+      poly.setStyle(
+        getPolygonStyle(nation.relation, isSelected, isHovered, currentZoom, warPulseOn, mapTypeId)
+      );
+      if (isSelected || nation.id === 'israel' || nation.relation === 'WAR') {
+        poly.bringToFront();
+      }
+    });
+  }, [nations, selectedNationId, hoveredId, currentZoom, warPulseOn, mapTypeId]);
+
+  // Game Layer 2: Israel Air-Defense Radar Umbrella
+  useEffect(() => {
+    const group = defenseGroupRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    if (!showDefenseLayer) return;
+
+    const defenseRadiusMeters = 28000 + airDefenseLevel * 5200;
+    const nodes: { center: [number, number]; opacity: number; weight: number }[] = [
+      { center: [32.95, 35.58], opacity: 0.09, weight: 1.4 },
+      { center: [31.88, 35.15], opacity: 0.11, weight: 1.5 },
+      { center: [31.05, 34.82], opacity: 0.09, weight: 1.4 },
+    ];
+
+    nodes.forEach((node) => {
+      L.circle(node.center, {
+        pane: 'radarPane',
+        radius: defenseRadiusMeters,
+        fillColor: '#0284c7',
+        fillOpacity: node.opacity,
+        color: '#0284c7',
+        opacity: 0.5,
+        weight: node.weight,
+        interactive: false,
+      }).addTo(group);
+    });
+  }, [showDefenseLayer, airDefenseLevel]);
+
+  // Game Layer 3: Active Attack / Diplomatic Vector
+  useEffect(() => {
+    const group = vectorGroupRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    if (!selectedNation || selectedNation.id === 'israel' || selectedNation.relation === 'CONQUERED') {
+      return;
+    }
+
+    const isFriendly =
+      selectedNation.relation === 'ALLIED' || selectedNation.relation === 'PEACE';
+
+    L.polyline(
+      [
+        [31.78, 35.22],
+        [selectedNation.centerLatLng.lat, selectedNation.centerLatLng.lng],
+      ],
+      {
+        pane: 'radarPane',
+        color: isFriendly ? '#059669' : '#ea580c',
+        opacity: 0.92,
+        weight: 2.8,
+        dashArray: isFriendly ? undefined : '7 6',
+        interactive: false,
+      }
+    ).addTo(group);
+  }, [selectedNation]);
+
+  // Game Layer 4: Minimal Daylight Country Labels + Animated War Beacons
+  useEffect(() => {
+    const group = countryMarkersGroupRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    const filteredNations = nations.filter((n) =>
+      mapMode === 'ISRAEL_ZOOM' ? n.id === 'gaza' || n.id === 'israel' : true
+    );
+
+    filteredNations.forEach((nation) => {
+      const isSelected = nation.id === selectedNationId;
+      const isIsrael = nation.id === 'israel';
+      const isWar = nation.relation === 'WAR';
+
+      const pillClasses = isWar
+        ? 'bg-rose-600 text-white border-rose-800 war-marker-glow'
+        : isSelected
+          ? 'bg-slate-900 text-white border-slate-950 scale-105 shadow-md'
+          : isIsrael
+            ? 'bg-blue-700 text-white border-blue-900'
+            : nation.relation === 'CONQUERED'
+              ? 'bg-sky-700 text-white border-sky-900'
+              : nation.relation === 'ALLIED' || nation.relation === 'PEACE'
+                ? 'bg-emerald-50/95 text-emerald-900 border-emerald-500'
+                : nation.relation === 'HOSTILE'
+                  ? 'bg-amber-50/95 text-amber-900 border-amber-500'
+                  : 'bg-white/95 text-slate-800 border-slate-300';
+
+      const warRingsHtml = isWar
+        ? `<span class="pointer-events-none absolute top-1/2 left-1/2 w-12 h-12 rounded-full border-2 border-rose-600/80 war-shockwave"></span>
+           <span class="pointer-events-none absolute top-1/2 left-1/2 w-12 h-12 rounded-full border border-amber-500/75 war-shockwave-delayed"></span>`
+        : '';
+
+      const warIconHtml = isWar
+        ? `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="w-3 h-3 text-rose-100 shrink-0"><polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"></polyline><line x1="13" x2="19" y1="19" y2="13"></line><line x1="16" x2="20" y1="16" y2="20"></line><line x1="19" x2="21" y1="21" y2="19"></line><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5"></polyline><line x1="5" x2="9" y1="14" y2="18"></line><line x1="7" x2="4" y1="17" y2="20"></line><line x1="3" x2="5" y1="19" y2="21"></line></svg>`
+        : '';
+
+      const warLabelHtml = isWar
+        ? `<span class="text-[9.5px] font-extrabold text-rose-100 whitespace-nowrap">· מלחמה</span>`
+        : '';
+
+      const icon = L.divIcon({
+        className: 'custom-map-div-icon',
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+        html: `
+          <div class="relative -translate-x-1/2 -translate-y-1/2 inline-flex items-center justify-center cursor-pointer select-none" dir="rtl">
+            ${warRingsHtml}
+            <div class="relative z-10 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border shadow-sm transition-transform duration-150 ${pillClasses}">
+              ${warIconHtml}
+              <span class="text-[11px] font-bold whitespace-nowrap">${escapeHtml(nation.nameHe)}</span>
+              ${warLabelHtml}
+            </div>
+          </div>
+        `,
+      });
+
+      const marker = L.marker([nation.centerLatLng.lat, nation.centerLatLng.lng], {
+        icon,
+        zIndexOffset: isWar ? 780 : isSelected ? 750 : isIsrael ? 600 : 500,
+      });
+
+      marker.on('click', () => {
+        onSelectNationRef.current(nation.id);
+      });
+
+      marker.addTo(group);
+    });
+  }, [nations, selectedNationId, mapMode]);
+
+  // Game Layer 5: Minimal Unified Homeland Settlements (Zoomed View)
+  useEffect(() => {
+    const group = settlementsGroupRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    visibleSettlements.forEach((settlement) => {
+      const isJerusalem = settlement.id === 'jerusalem';
+      const dotClass = isJerusalem
+        ? 'w-3.5 h-3.5 bg-amber-500'
+        : settlement.isMajor
+          ? 'w-2.5 h-2.5 bg-blue-700'
+          : 'w-2 h-2 bg-sky-600';
+
+      const labelHtml = showSettlementLabels
+        ? `<span class="text-[10px] font-bold text-slate-900 bg-white/95 border border-slate-300 px-1.5 py-0.5 rounded whitespace-nowrap shadow-sm">${escapeHtml(
+            settlement.nameHe
+          )}</span>`
+        : '';
+
+      const icon = L.divIcon({
+        className: 'custom-map-div-icon',
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+        html: `
+          <div class="inline-flex items-center gap-1 -translate-x-1/2 -translate-y-1/2 cursor-pointer group" dir="rtl">
+            <span class="rounded-full border-2 border-white shadow-sm transition-transform duration-150 group-hover:scale-125 ${dotClass}"></span>
+            ${labelHtml}
+          </div>
+        `,
+      });
+
+      const marker = L.marker([settlement.lat, settlement.lng], {
+        icon,
+        zIndexOffset: isJerusalem ? 800 : 650,
+        title: `${settlement.nameHe} · ${settlement.regionHe}`,
+      });
+
+      marker.bindPopup(
+        `<div class="text-right text-slate-900 min-w-[165px] p-0.5" dir="rtl">
+          <div class="text-xs font-extrabold text-blue-900">${escapeHtml(settlement.nameHe)}</div>
+          <div class="text-[11px] text-slate-700 mt-0.5">אזור: ${escapeHtml(settlement.regionHe)}</div>
+          <div class="text-[10.5px] font-semibold text-blue-700 mt-1">חלק ריבוני ממדינת ישראל</div>
+        </div>`,
+        { closeButton: true }
+      );
+
+      marker.on('click', () => {
+        onSelectNationRef.current('israel');
+      });
+
+      marker.addTo(group);
+    });
+  }, [visibleSettlements, showSettlementLabels]);
 
   return (
     <div className="relative flex flex-col w-full h-full bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -612,13 +729,13 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
           )}
         </div>
 
-        {/* Google Maps Layer Type Switcher */}
+        {/* Zero-API Built-in Vector Basemap & Optional OSM Switcher */}
         <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200">
           <Layers className="w-3.5 h-3.5 text-slate-400 mx-1.5" />
           {[
-            { id: 'roadmap' as const, labelHe: 'יום' },
-            { id: 'hybrid' as const, labelHe: 'לוויין' },
-            { id: 'terrain' as const, labelHe: 'שטח' },
+            { id: 'atlas' as const, labelHe: 'אטלס (ללא API)' },
+            { id: 'tactical' as const, labelHe: 'טקטי' },
+            { id: 'osm' as const, labelHe: 'OSM' },
           ].map((mode) => (
             <button
               key={mode.id}
@@ -636,51 +753,19 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
         </div>
       </div>
 
-      {/* Google Maps Canvas + Game Overlay Layer */}
-      <div className="relative flex-1 min-h-[280px] w-full">
-        {!apiKey ? (
-          <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-50 text-slate-700 gap-2">
-            <div className="text-sm font-bold text-amber-700">
-              מפתח Google Maps API אינו מוגדר בסביבה
-            </div>
-            <p className="text-xs text-slate-600 max-w-md leading-relaxed">
-              יש לוודא שמפתח Google Maps Platform מוגדר ב-VITE_GOOGLE_MAPS_API_KEY כדי לטעון את המפה העולמית ושכבת המשחק.
-            </p>
-          </div>
-        ) : (
-          <APIProvider
-            apiKey={apiKey}
-            libraries={['marker', 'geometry']}
-            language="he"
-            region="IL"
-          >
-            <GoogleMapGameLayer
-              mapId={mapId}
-              mapMode={mapMode}
-              cameraTrigger={cameraTrigger}
-              mapTypeId={mapTypeId}
-              showDefenseLayer={showDefenseLayer}
-              showSettlementLabels={showSettlementLabels}
-              currentZoom={currentZoom}
-              nations={nations}
-              selectedNationId={selectedNationId}
-              selectedNation={selectedNation}
-              airDefenseLevel={airDefenseLevel}
-              visibleSettlements={visibleSettlements}
-              selectedSettlement={selectedSettlement}
-              settlementAnchor={settlementAnchor}
-              onZoomChange={setCurrentZoom}
-              onSelectNation={onSelectNation}
-              onClearSettlement={handleClearSettlement}
-              onSelectSettlement={handleSettlementSelect}
-            />
-          </APIProvider>
-        )}
+      {/* Zero-API Self-Contained Map Canvas + Game Overlay Layer */}
+      <div className="relative isolate flex-1 min-h-[280px] w-full">
+        <div
+          ref={mapContainerRef}
+          className={`w-full h-full ${
+            mapTypeId === 'tactical' ? 'bg-sky-100' : 'bg-[#cfe6fa]'
+          }`}
+        />
 
         {/* Selected Territory Compact Daylight Info Card */}
         <div
           key={selectedNation.id}
-          className="animate-tabSwap absolute bottom-3 right-3 left-3 sm:left-auto sm:w-80 bg-white/95 backdrop-blur-md border border-slate-200 rounded-xl p-3 shadow-xl z-10"
+          className="animate-tabSwap absolute bottom-3 right-3 left-3 sm:left-auto sm:w-80 bg-white/95 backdrop-blur-md border border-slate-200 rounded-xl p-3 shadow-xl z-[900]"
         >
           <div className="flex items-start justify-between gap-2 mb-1">
             <div>
@@ -723,7 +808,11 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
             <div className="space-y-1.5 pt-2 border-t border-slate-200 text-xs tabular-nums">
               <div className="flex items-center justify-between text-sky-700 font-semibold">
                 <span>
-                  הכנסה חודשית: +{Math.round(selectedNation.gdpPerTurn * (selectedNation.pacificationProgress ?? 0.15))} מיל׳ ₪
+                  הכנסה חודשית: +
+                  {Math.round(
+                    selectedNation.gdpPerTurn * (selectedNation.pacificationProgress ?? 0.15)
+                  )}{' '}
+                  מיל׳ ₪
                 </span>
                 <span>
                   ייצוב: {Math.round((selectedNation.pacificationProgress ?? 0.15) * 100)}% / 85%
@@ -731,7 +820,8 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
               </div>
               <div className="flex items-center justify-between text-[11px] text-slate-600">
                 <span>
-                  חיל־מצב: {selectedNation.assignedGarrisonUnits ?? 0}/{selectedNation.requiredGarrisonUnits ?? 2} חטיבות
+                  חיל־מצב: {selectedNation.assignedGarrisonUnits ?? 0}/
+                  {selectedNation.requiredGarrisonUnits ?? 2} חטיבות
                 </span>
                 {onQuickTabJump && (
                   <button
@@ -750,19 +840,32 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
                 <div className="bg-rose-50 border border-rose-200 rounded-lg py-1 px-1.5">
                   <div className="text-[10px] text-slate-600">כוח צבאי</div>
                   <div className="text-xs font-bold text-rose-700">
-                    {formatIntelRange(selectedNation.militaryPower, selectedNation.intelClarityPct ?? 45)}
+                    {formatIntelRange(
+                      selectedNation.militaryPower,
+                      selectedNation.intelClarityPct ?? 45
+                    )}
                   </div>
                 </div>
                 <div className="bg-amber-50 border border-amber-200 rounded-lg py-1 px-1.5">
                   <div className="text-[10px] text-slate-600">סוללות והגנה</div>
                   <div className="text-xs font-bold text-amber-800">
-                    {formatIntelRange(selectedNation.defenseRating, selectedNation.intelClarityPct ?? 45)} (נ״מ{' '}
-                    {formatIntelRange(selectedNation.airDefense, selectedNation.intelClarityPct ?? 45)})
+                    {formatIntelRange(
+                      selectedNation.defenseRating,
+                      selectedNation.intelClarityPct ?? 45
+                    )}{' '}
+                    (נ״מ{' '}
+                    {formatIntelRange(
+                      selectedNation.airDefense,
+                      selectedNation.intelClarityPct ?? 45
+                    )}
+                    )
                   </div>
                 </div>
                 <div className="bg-emerald-50 border border-emerald-200 rounded-lg py-1 px-1.5">
                   <div className="text-[10px] text-slate-600">תל״ג</div>
-                  <div className="text-xs font-bold text-emerald-700">{selectedNation.gdpPerTurn} מיל׳</div>
+                  <div className="text-xs font-bold text-emerald-700">
+                    {selectedNation.gdpPerTurn} מיל׳
+                  </div>
                 </div>
               </div>
 

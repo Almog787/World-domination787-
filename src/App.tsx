@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Coins,
   Cpu,
@@ -58,26 +58,16 @@ import { EndGameModal } from './components/EndGameModal';
 import { CrisisModal } from './components/CrisisModal';
 
 export function App() {
-  const mapsApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
-  const mapsMapId = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID || 'DEMO_MAP_ID';
-
   const [savedOnDisk, setSavedOnDisk] = useState<GameSnapshot | null>(() => loadGameFromStorage());
   const [snapshot, setSnapshot] = useState<GameSnapshot | null>(null);
   const [activeTab, setActiveTab] = useState<CommandTab>('MILITARY');
   const [mobilePane, setMobilePane] = useState<'MAP' | 'COMMAND'>('MAP');
   const [showPastSummary, setShowPastSummary] = useState<boolean>(false);
-  const [quotaExceeded, setQuotaExceeded] = useState<boolean>(false);
   const [feedbackBanner, setFeedbackBanner] = useState<{
     id: number;
     message: string;
     ok: boolean;
   } | null>(null);
-
-  useEffect(() => {
-    const onQuotaExceeded = () => setQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
-  }, []);
 
   useEffect(() => {
     if (snapshot && snapshot.gameState !== 'TITLE_MENU') {
@@ -186,25 +176,6 @@ export function App() {
 
   return (
     <div className="animate-screenEnter h-screen w-screen overflow-hidden flex flex-col bg-slate-100 text-slate-900 select-none">
-      {quotaExceeded && (
-        <div
-          dir="ltr"
-          className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm shrink-0"
-        >
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
 
       {/* Top 3-Zone Daylight Command Bar */}
       <header className="shrink-0 bg-white border-b border-slate-200 px-3 sm:px-5 py-2.5 shadow-xs">
@@ -508,8 +479,6 @@ export function App() {
           }`}
         >
           <MiddleEastMap
-            apiKey={mapsApiKey}
-            mapId={mapsMapId}
             nations={snapshot.nations}
             selectedNationId={snapshot.selectedNationId}
             airDefenseLevel={snapshot.israel.airDefenseLevel}
