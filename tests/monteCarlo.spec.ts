@@ -23,6 +23,23 @@ import {
 import { nextMulberry32, rollWeightedMulberry32 } from '../src/engine/prng';
 import { parseAndMigrateSave } from '../src/engine/saveSchema';
 import { scoreNationIntents } from '../src/engine/aiEngine';
+import { CRISIS_CARDS } from '../src/engine/endgameAndCrisis';
+import { STORYLET_LIBRARY } from '../src/engine/storyletEngine';
+import {
+  ECONOMY_PROJECTS,
+  INITIAL_TECH_TREE,
+  ISRAEL_HOMELAND_SETTLEMENTS,
+  createInitialNations,
+} from '../src/data/middleEastData';
+import {
+  CRISIS_AND_STORYLET_EN,
+  ECON_PROJECT_EN,
+  NATION_EN,
+  SETTLEMENT_EN,
+  TECH_EN,
+  formatTurnDate,
+  localizeEngineText,
+} from '../src/i18n/locale';
 import type { DifficultyLevel, GameSnapshot } from '../src/types/game';
 
 type AgentProfile = 'aggressive' | 'economy-tech' | 'diplomatic' | 'balanced';
@@ -395,3 +412,54 @@ describe('Monte Carlo Balance Suite (Vitest 5)', () => {
     expect(avgIronTurns).toBeGreaterThanOrEqual(18);
   });
 });
+
+describe('Bilingual Localization (HE / EN)', () => {
+  it('covers 100% of nations, settlements, technologies, economic projects, and crisis/storylet cards', () => {
+    expect(formatTurnDate(1, 'en')).toBe('January 2026');
+    expect(formatTurnDate(1, 'he')).toBe('ינואר 2026');
+    expect(formatTurnDate(14, 'en')).toBe('February 2027');
+
+    for (const nation of createInitialNations('BALANCED')) {
+      expect(NATION_EN[nation.id]).toBeDefined();
+      expect(NATION_EN[nation.id].name.length).toBeGreaterThan(1);
+      expect(NATION_EN[nation.id].capital.length).toBeGreaterThan(1);
+    }
+
+    for (const settlement of ISRAEL_HOMELAND_SETTLEMENTS) {
+      expect(SETTLEMENT_EN[settlement.id]).toBeDefined();
+    }
+
+    for (const tech of INITIAL_TECH_TREE) {
+      expect(TECH_EN[tech.id]).toBeDefined();
+    }
+
+    for (const project of ECONOMY_PROJECTS) {
+      expect(ECON_PROJECT_EN[project.id]).toBeDefined();
+    }
+
+    for (const card of [...CRISIS_CARDS, ...STORYLET_LIBRARY.map((s) => s.card)]) {
+      const enCard = CRISIS_AND_STORYLET_EN[card.id];
+      expect(enCard).toBeDefined();
+      for (const opt of card.options) {
+        expect(enCard.options[opt.id]).toBeDefined();
+      }
+    }
+  });
+
+  it('translates dynamic engine balance notices, AMAN advisories, and telegraphed intents into clean English', () => {
+    const samples = [
+      'איראן: הזרמת תקציב ואמל״ח לשלוחים (סבירות 85%)',
+      'הכנסה גולמית: +112 מיל׳ ₪ (תקרת תוצר 120, בונוס +42%) · תחזוקה: -48 מיל׳ ₪ · נטו: +64 מיל׳ ₪.',
+      'התרעת אמ״ן דחופה: שעון האיום האסטרטגי עומד על 82% — תעדף סייבר, קומנדו או תקיפה עמוקה.',
+      'חריגה ממלאי החימוש החודשי: פתיחת מאגרי חירום גררה היטל עלות מבצעית.',
+      'תקיפה אווירית מדויקת — לבנון: הצלחה חלקית',
+    ];
+
+    for (const sample of samples) {
+      const en = localizeEngineText(sample, 'en');
+      expect(en).not.toBe(sample);
+      expect(/[\u0590-\u05FF]/.test(en)).toBe(false);
+    }
+  });
+});
+

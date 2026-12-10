@@ -7,12 +7,15 @@ import {
   AlertTriangle,
   Flag,
   ArrowLeft,
+  ArrowRight,
   Eye,
   Award,
   Radio,
   Sparkles,
 } from 'lucide-react';
 import { TurnSummaryReport } from '../types/game';
+import { useLanguage } from '../i18n/LanguageContext';
+import { formatTurnDate, localizeEngineText } from '../i18n/locale';
 
 interface TurnSummaryModalProps {
   report: TurnSummaryReport;
@@ -25,8 +28,10 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
   nextTurnNumber,
   onContinue,
 }) => {
+  const { lang, tr } = useLanguage();
   const treasuryDelta = report.treasuryAfter - report.treasuryBefore;
   const stabilityDelta = report.stabilityAfter - report.stabilityBefore;
+  const unit = tr('מיל׳ ₪', 'M ILS');
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-3 sm:p-6">
@@ -35,16 +40,22 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
         <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3">
           <div>
             <div className="text-xs font-bold text-sky-700">
-              דוח שינויים והתפתחויות חודשי · {report.dateLabelHe}
+              {tr('דוח שינויים והתפתחויות חודשי', 'Monthly Strategic Briefing')} ·{' '}
+              {formatTurnDate(report.turnNumber, lang)}
             </div>
             <h2 className="text-xl font-extrabold text-slate-900">
-              סיכום חודש {report.turnNumber}
+              {tr(`סיכום חודש ${report.turnNumber}`, `Month ${report.turnNumber} Summary`)}
             </h2>
           </div>
           {report.territoriesConqueredThisTurn.length > 0 && (
             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-bold">
               <Flag className="w-4 h-4" />
-              <span>נכבש: {report.territoriesConqueredThisTurn.join(', ')}</span>
+              <span>
+                {tr('נכבש:', 'Secured:')}{' '}
+                {report.territoriesConqueredThisTurn
+                  .map((n) => localizeEngineText(n, lang))
+                  .join(', ')}
+              </span>
             </div>
           )}
         </div>
@@ -54,18 +65,21 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
           {/* 3-line AMAN Advisory at Top */}
           {report.amanAdvisory && report.amanAdvisory.length > 0 && (
             <div className="bg-slate-900 text-slate-100 rounded-xl p-3.5 space-y-1.5">
-              <div className="flex items-center justify-between text-xs font-bold text-sky-300 tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-sky-300 tabular-nums">
                 <span className="flex items-center gap-1.5">
                   <Radio className="w-3.5 h-3.5" />
-                  דוח אמ״ן תמציתי
+                  {tr('דוח אמ״ן תמציתי', 'Military Intelligence Brief')}
                 </span>
                 <span>
-                  שליטה אזורית: {report.regionalControlPct ?? 0}% · שעון איום: {report.strategicThreatClock ?? 10}%
+                  {tr(
+                    `שליטה אזורית: ${report.regionalControlPct ?? 0}% · שעון איום: ${report.strategicThreatClock ?? 10}%`,
+                    `Regional Control: ${report.regionalControlPct ?? 0}% · Threat Clock: ${report.strategicThreatClock ?? 10}%`
+                  )}
                 </span>
               </div>
               <ul className="space-y-1 text-xs text-slate-200 leading-relaxed">
                 {report.amanAdvisory.map((line, i) => (
-                  <li key={i}>• {line}</li>
+                  <li key={i}>• {localizeEngineText(line, lang)}</li>
                 ))}
               </ul>
             </div>
@@ -73,37 +87,46 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
 
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 tabular-nums">
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-              <div className="text-[11px] text-slate-500 mb-1">קופת המדינה</div>
+              <div className="text-[11px] text-slate-500 mb-1">
+                {tr('קופת המדינה', 'Treasury Balance')}
+              </div>
               <div
                 className={`text-base font-extrabold ${
                   report.treasuryAfter < 0 ? 'text-rose-700' : 'text-slate-900'
                 }`}
               >
-                {report.treasuryAfter} מיל׳ ₪
+                {report.treasuryAfter} {unit}
               </div>
               <div
                 className={`text-xs font-bold mt-0.5 ${
                   treasuryDelta >= 0 ? 'text-emerald-700' : 'text-rose-700'
                 }`}
               >
-                שינוי: {treasuryDelta >= 0 ? '+' : ''}
-                {treasuryDelta} (מ-{report.treasuryBefore})
+                {tr('שינוי:', 'Change:')} {treasuryDelta >= 0 ? '+' : ''}
+                {treasuryDelta} ({tr('מ-', 'from ')}
+                {report.treasuryBefore})
               </div>
             </div>
 
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-              <div className="text-[11px] text-slate-500 mb-1">הכנסה חודשית מול תחזוקה</div>
-              <div className="text-sm font-bold text-emerald-700">+{report.incomeEarned} מיל׳ ₪</div>
+              <div className="text-[11px] text-slate-500 mb-1">
+                {tr('הכנסה חודשית מול תחזוקה', 'Revenue vs. Upkeep')}
+              </div>
+              <div className="text-sm font-bold text-emerald-700">
+                +{report.incomeEarned} {unit}
+              </div>
               <div className="text-xs font-bold text-rose-700 mt-0.5">
-                -{report.upkeepPaid} תחזוקה
+                -{report.upkeepPaid} {tr('תחזוקה', 'upkeep')}
                 {(report.overdraftSurcharge ?? 0) > 0
-                  ? ` · -${report.overdraftSurcharge} חריגת חימוש`
+                  ? ` · -${report.overdraftSurcharge} ${tr('חריגת חימוש', 'overdraft')}`
                   : ''}
               </div>
             </div>
 
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-              <div className="text-[11px] text-slate-500 mb-1">חוסן ויציבות העורף</div>
+              <div className="text-[11px] text-slate-500 mb-1">
+                {tr('חוסן ויציבות העורף', 'Home-Front Resilience')}
+              </div>
               <div className="text-base font-extrabold text-sky-700">{report.stabilityAfter}%</div>
               <div
                 className={`text-xs font-bold mt-0.5 ${
@@ -111,22 +134,26 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
                 }`}
               >
                 {stabilityDelta >= 0 ? '+' : ''}
-                {stabilityDelta}% מחודש קודם
+                {stabilityDelta}% {tr('מחודש קודם', 'vs. last month')}
               </div>
             </div>
 
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-              <div className="text-[11px] text-slate-500 mb-1">מחקר ויירוטים</div>
-              <div className="text-sm font-bold text-amber-700">+{report.researchGained} נק׳ מו״פ</div>
+              <div className="text-[11px] text-slate-500 mb-1">
+                {tr('מחקר ויירוטים', 'R&D & Interceptions')}
+              </div>
+              <div className="text-sm font-bold text-amber-700">
+                +{report.researchGained} {tr('נק׳ מו״פ', 'RP')}
+              </div>
               <div className="text-xs font-bold text-emerald-700 mt-0.5">
-                {report.attacksBlockedByDefense} תקיפות נבלמו
+                {report.attacksBlockedByDefense} {tr('תקיפות נבלמו', 'strikes blocked')}
               </div>
             </div>
 
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 col-span-2 sm:col-span-1">
               <div className="flex items-center gap-1 text-[11px] text-amber-800 font-bold mb-1">
                 <Award className="w-3.5 h-3.5" />
-                <span>ניקוד ודירוג</span>
+                <span>{tr('ניקוד ודירוג', 'Score & Rating')}</span>
               </div>
               <div className="text-base font-extrabold text-slate-900">
                 {report.scoreAfter ?? 0}{' '}
@@ -140,7 +167,9 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
                   {report.scoreDelta ?? 0}
                 </span>
                 {report.legitimacyAfter !== undefined && (
-                  <span className="text-slate-600">לגיטימציה: {report.legitimacyAfter}%</span>
+                  <span className="text-slate-600">
+                    {tr('לגיטימציה:', 'Legitimacy:')} {report.legitimacyAfter}%
+                  </span>
                 )}
               </div>
             </div>
@@ -150,7 +179,10 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
           {report.telegraphedIntents && report.telegraphedIntents.length > 0 && (
             <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-1.5">
               <div className="text-xs font-bold text-amber-900">
-                מודיעין מקדים לתור הבא ({report.telegraphedIntents.length} איתותים)
+                {tr(
+                  `מודיעין מקדים לתור הבא (${report.telegraphedIntents.length} איתותים)`,
+                  `Next-Month Early Intelligence (${report.telegraphedIntents.length} signals)`
+                )}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
                 {report.telegraphedIntents.slice(0, 4).map((intent) => (
@@ -158,7 +190,7 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
                     key={intent.nationId}
                     className="bg-white border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium text-slate-800"
                   >
-                    {intent.summaryHe}
+                    {localizeEngineText(intent.summaryHe, lang)}
                   </div>
                 ))}
               </div>
@@ -172,7 +204,10 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
               {report.activeSynergies && report.activeSynergies.length > 0 && (
                 <div className="flex items-center gap-2 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
                   <Sparkles className="w-4 h-4 shrink-0" />
-                  <span>סינרגיות מבצעיות: {report.activeSynergies.join(' · ')}</span>
+                  <span>
+                    {tr('סינרגיות מבצעיות:', 'Combined Arms Synergies:')}{' '}
+                    {report.activeSynergies.map((s) => localizeEngineText(s, lang)).join(' · ')}
+                  </span>
                 </div>
               )}
               {report.balanceNotices &&
@@ -187,7 +222,7 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
                           : 'bg-sky-50 border-sky-200 text-sky-900'
                     }`}
                   >
-                    {notice.messageHe}
+                    {localizeEngineText(notice.messageHe, lang)}
                   </div>
                 ))}
             </div>
@@ -197,8 +232,12 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
             <div className="flex items-center gap-3 p-3.5 rounded-xl bg-amber-50 border border-amber-300">
               <Cpu className="w-5 h-5 text-amber-600 shrink-0" />
               <div>
-                <div className="text-xs font-bold text-amber-800">פריצת דרך טכנולוגית הושלמה</div>
-                <div className="text-sm font-bold text-slate-900">{report.completedTechNameHe}</div>
+                <div className="text-xs font-bold text-amber-800">
+                  {tr('פריצת דרך טכנולוגית הושלמה', 'Technological Breakthrough Completed')}
+                </div>
+                <div className="text-sm font-bold text-slate-900">
+                  {localizeEngineText(report.completedTechNameHe, lang)}
+                </div>
               </div>
             </div>
           )}
@@ -206,7 +245,10 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
           {/* Detailed Chronological Turn Events */}
           <div className="space-y-2.5">
             <h3 className="text-sm font-bold text-slate-800">
-              פירוט אירועים ושינויים החודש ({report.events.length})
+              {tr(
+                `פירוט אירועים ושינויים החודש (${report.events.length})`,
+                `Monthly Events & Log (${report.events.length})`
+              )}
             </h3>
             <div className="space-y-2">
               {report.events.map((ev) => {
@@ -239,10 +281,10 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
                     {icon}
                     <div className="min-w-0">
                       <div className="text-xs sm:text-sm font-bold text-slate-900">
-                        {ev.titleHe}
+                        {localizeEngineText(ev.titleHe, lang)}
                       </div>
                       <div className="text-xs text-slate-600 leading-relaxed mt-0.5">
-                        {ev.detailHe}
+                        {localizeEngineText(ev.detailHe, lang)}
                       </div>
                     </div>
                   </div>
@@ -253,17 +295,22 @@ export const TurnSummaryModal: React.FC<TurnSummaryModalProps> = ({
         </div>
 
         {/* Footer CTA */}
-        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
           <span className="text-xs text-slate-600 font-medium">
-            תקציב המדינה, מלאי החימוש, צמיחת ה-S-Curve והמחקר עודכנו לחודש החדש
+            {tr(
+              'תקציב המדינה, מלאי החימוש, צמיחת ה-S-Curve והמחקר עודכנו לחודש החדש',
+              'Treasury, munitions stockpile, S-Curve growth, and R&D updated for the new month'
+            )}
           </span>
           <button
             type="button"
             onClick={onContinue}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm cursor-pointer shadow-sm"
+            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm cursor-pointer shadow-sm shrink-0"
           >
-            <span>המשך לחודש {nextTurnNumber}</span>
-            <ArrowLeft className="w-4 h-4" />
+            <span>
+              {tr(`המשך לחודש ${nextTurnNumber}`, `Proceed to Month ${nextTurnNumber}`)}
+            </span>
+            {lang === 'en' ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
           </button>
         </div>
       </div>

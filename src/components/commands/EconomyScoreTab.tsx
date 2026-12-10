@@ -17,6 +17,14 @@ import {
   DerivedIsraelStats,
   simulateWhatIfCashflow,
 } from '../../engine/gameEngine';
+import { useLanguage } from '../../i18n/LanguageContext';
+import {
+  CREDIT_OUTLOOK_EN,
+  ECON_PROJECT_EN,
+  getNationName,
+  getRankTitle,
+  POLICY_EN,
+} from '../../i18n/locale';
 
 interface EconomyScoreTabProps {
   israel: IsraelState;
@@ -45,6 +53,7 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
   onAssignGarrison,
   onInvestStabilization,
 }) => {
+  const { lang, tr } = useLanguage();
   const [simPolicy, setSimPolicy] = useState<EconomicPolicy>(israel.economicPolicy || 'BALANCED');
   const [simToggleReserve, setSimToggleReserve] = useState<boolean>(false);
 
@@ -66,31 +75,35 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
           <div className="flex items-center gap-2">
             <Award className="w-4 h-4 text-amber-600 shrink-0" />
             <div>
-              <div className="text-[11px] text-slate-600">דירוג ומדד עוצמה לאומי</div>
-              <div className="text-sm font-extrabold text-amber-800">{stats.score.rankTitleHe}</div>
+              <div className="text-[11px] text-slate-600">
+                {tr('דירוג ומדד עוצמה לאומי', 'National Power Rank & Score')}
+              </div>
+              <div className="text-sm font-extrabold text-amber-800">
+                {getRankTitle(stats.score.rankTitleHe, lang)}
+              </div>
             </div>
           </div>
-          <div className="text-left tabular-nums">
-            <div className="text-[11px] text-slate-600">ניקוד כולל</div>
+          <div className="text-end tabular-nums">
+            <div className="text-[11px] text-slate-600">{tr('ניקוד כולל', 'Total Score')}</div>
             <div className="text-lg font-black text-slate-900">{stats.score.totalScore}</div>
           </div>
         </div>
 
         <div className="grid grid-cols-4 gap-1.5 text-center tabular-nums text-[11px]">
           <div className="bg-white border border-slate-200 rounded-lg py-1.5 px-1">
-            <span className="text-slate-500 block">כלכלה</span>
+            <span className="text-slate-500 block">{tr('כלכלה', 'Economy')}</span>
             <span className="font-bold text-emerald-700">{stats.score.economyScore}</span>
           </div>
           <div className="bg-white border border-slate-200 rounded-lg py-1.5 px-1">
-            <span className="text-slate-500 block">צבא</span>
+            <span className="text-slate-500 block">{tr('צבא', 'Defense')}</span>
             <span className="font-bold text-rose-700">{stats.score.militaryScore}</span>
           </div>
           <div className="bg-white border border-slate-200 rounded-lg py-1.5 px-1">
-            <span className="text-slate-500 block">טכ׳ וביון</span>
+            <span className="text-slate-500 block">{tr('טכ׳ וביון', 'Tech/Intel')}</span>
             <span className="font-bold text-violet-700">{stats.score.techIntelScore}</span>
           </div>
           <div className="bg-white border border-slate-200 rounded-lg py-1.5 px-1">
-            <span className="text-slate-500 block">מדיני</span>
+            <span className="text-slate-500 block">{tr('מדיני', 'Diplomacy')}</span>
             <span className="font-bold text-sky-700">{stats.score.diplomacyStabilityScore}</span>
           </div>
         </div>
@@ -102,7 +115,7 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
           <div className="flex items-center justify-between text-xs font-bold text-slate-800">
             <span className="flex items-center gap-1.5">
               <Landmark className="w-3.5 h-3.5 text-sky-700" />
-              דירוג אשראי ריבוני
+              {tr('דירוג אשראי ריבוני', 'Sovereign Credit Rating')}
             </span>
             <span
               className={`font-mono text-sm font-black ${
@@ -116,12 +129,16 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
               {creditSummary.rating}
             </span>
           </div>
-          <p className="text-[11px] text-slate-600 leading-snug">{creditSummary.outlookHe}</p>
+          <p className="text-[11px] text-slate-600 leading-snug">
+            {lang === 'en'
+              ? CREDIT_OUTLOOK_EN[creditSummary.rating] ?? creditSummary.outlookHe
+              : creditSummary.outlookHe}
+          </p>
         </div>
 
         <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 tabular-nums">
           <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-            <span>לגיטימציה בינלאומית</span>
+            <span>{tr('לגיטימציה בינלאומית', 'International Legitimacy')}</span>
             <span
               className={
                 legitimacyPct >= 60
@@ -147,7 +164,10 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
             />
           </div>
           <p className="text-[10.5px] text-slate-600">
-            מתחת ל-45% שכנות מתונות עלולות לצנן קשרים ומסדרונות סחר.
+            {tr(
+              'מתחת ל-45% שכנות מתונות עלולות לצנן קשרים ומסדרונות סחר.',
+              'Below 45%, moderate neighbors may cool diplomatic ties and trade corridors.'
+            )}
           </p>
         </div>
       </div>
@@ -158,10 +178,16 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
           <Ship className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
           <div>
             <div className="font-bold">
-              שיבוש סחר בים סוף פעיל (-{israel.tradeDisruptionPct}% להכנסות סחר, עוד {disruptionTurns} חודשים)
+              {tr(
+                `שיבוש סחר בים סוף פעיל (-${israel.tradeDisruptionPct}% להכנסות סחר, עוד ${disruptionTurns} חודשים)`,
+                `Red Sea Trade Disruption Active (-${israel.tradeDisruptionPct}% trade revenue, ${disruptionTurns} mo left)`
+              )}
             </div>
             <div className="text-[11px] text-amber-900 mt-0.5">
-              הטלת סגר ימי או תקיפת סייבר על תימן תסיר מיידית את השיבוש.
+              {tr(
+                'הטלת סגר ימי או תקיפת סייבר על תימן תסיר מיידית את השיבוש.',
+                'Imposing a naval blockade or cyber strike on Yemen clears this disruption immediately.'
+              )}
             </div>
           </div>
         </div>
@@ -172,10 +198,11 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
         <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800">
           <div className="flex items-center gap-1.5">
             <Scale className="w-3.5 h-3.5 text-sky-600" />
-            <span>מדיניות תקציב ומשק (ללא עלות)</span>
+            <span>{tr('מדיניות תקציב ומשק (ללא עלות)', 'Fiscal Policy (Zero Cost)')}</span>
           </div>
           <span className="text-[11px] font-bold text-emerald-700 tabular-nums">
-            צמיחת S-Curve: +{stats.projectedBaseGrowth}/חודש
+            {tr('צמיחת S-Curve:', 'S-Curve Growth:')} +{stats.projectedBaseGrowth}
+            {tr('/חודש', '/mo')}
           </span>
         </div>
         <div className="grid grid-cols-3 gap-1.5">
@@ -193,17 +220,22 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
                     : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
                 }`}
               >
-                {cfg.labelHe}
+                {lang === 'en' ? POLICY_EN[pol].label : cfg.labelHe}
               </button>
             );
           })}
         </div>
         <p className="text-[11px] text-slate-600 leading-relaxed">
-          {ECONOMIC_POLICY_CONFIG[israel.economicPolicy || 'BALANCED'].descHe}
+          {lang === 'en'
+            ? POLICY_EN[israel.economicPolicy || 'BALANCED'].desc
+            : ECONOMIC_POLICY_CONFIG[israel.economicPolicy || 'BALANCED'].descHe}
         </p>
         {stats.isPolicyTransitioning && (
           <div className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-            חודש הסתגלות אסימטרי: יתרונות המדיניות החדשה פועלים החודש ב-50% והעלויות ב-100%, ובחודש הבא יבשילו ל-100%.
+            {tr(
+              'חודש הסתגלות אסימטרי: יתרונות המדיניות החדשה פועלים החודש ב-50% והעלויות ב-100%, ובחודש הבא יבשילו ל-100%.',
+              'Asymmetric transition month: positive policy bonuses run at 50% this month and mature to 100% next month.'
+            )}
           </div>
         )}
       </div>
@@ -213,9 +245,11 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
         <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800">
           <span className="flex items-center gap-1.5">
             <SlidersHorizontal className="w-3.5 h-3.5 text-sky-600" />
-            סימולטור "מה אם?" לתזרים החודשי
+            {tr('סימולטור "מה אם?" לתזרים החודשי', 'What-If Monthly Cashflow Simulator')}
           </span>
-          <span className="text-[10.5px] text-slate-500">תצוגה מקדימה בלבד</span>
+          <span className="text-[10.5px] text-slate-500">
+            {tr('תצוגה מקדימה בלבד', 'Preview Only')}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -230,7 +264,7 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
                   : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
               }`}
             >
-              {ECONOMIC_POLICY_CONFIG[pol].labelHe}
+              {lang === 'en' ? POLICY_EN[pol].label : ECONOMIC_POLICY_CONFIG[pol].labelHe}
             </button>
           ))}
           <button
@@ -242,21 +276,23 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
                 : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
             }`}
           >
-            {israel.reserveMobilizedTurns > 0 ? 'הדמה שחרור צו 8' : 'הדמה הפעלת צו 8'}
+            {israel.reserveMobilizedTurns > 0
+              ? tr('הדמה שחרור צו 8', 'Simulate Reserve Stand-Down')
+              : tr('הדמה הפעלת צו 8', 'Simulate Reserve Mobilization')}
           </button>
         </div>
 
         <div className="grid grid-cols-4 gap-1.5 text-center tabular-nums text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2">
           <div>
-            <span className="text-slate-500 block">הכנסה</span>
+            <span className="text-slate-500 block">{tr('הכנסה', 'Revenue')}</span>
             <span className="font-bold text-emerald-700">+{whatIf.grossIncome}</span>
           </div>
           <div>
-            <span className="text-slate-500 block">תחזוקה</span>
+            <span className="text-slate-500 block">{tr('תחזוקה', 'Upkeep')}</span>
             <span className="font-bold text-rose-700">-{whatIf.upkeepPerTurn}</span>
           </div>
           <div>
-            <span className="text-slate-500 block">תזרים צפוי</span>
+            <span className="text-slate-500 block">{tr('תזרים צפוי', 'Projected Net')}</span>
             <span
               className={`font-bold ${
                 whatIf.netCashFlow >= 0 ? 'text-sky-700' : 'text-rose-700'
@@ -267,7 +303,7 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
             </span>
           </div>
           <div>
-            <span className="text-slate-500 block">הפרש מהמצב</span>
+            <span className="text-slate-500 block">{tr('הפרש מהמצב', 'Delta')}</span>
             <span
               className={`font-bold ${
                 whatIf.deltaFromCurrent >= 0 ? 'text-emerald-700' : 'text-rose-700'
@@ -284,23 +320,31 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
       <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
         <div className="grid grid-cols-4 gap-2 text-center tabular-nums">
           <div>
-            <div className="text-[10px] text-slate-500">הכנסה חודשית</div>
+            <div className="text-[10px] text-slate-500">
+              {tr('הכנסה חודשית', 'Gross Income')}
+            </div>
             <div className="text-xs font-bold text-emerald-700">+{stats.totalIncomePerTurn}</div>
           </div>
           <div>
-            <div className="text-[10px] text-slate-500">סחר וכיבושים</div>
+            <div className="text-[10px] text-slate-500">
+              {tr('סחר וכיבושים', 'Trade & Control')}
+            </div>
             <div className="text-xs font-bold text-teal-700">
               +{stats.tradeIncome + stats.conqueredIncome}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-slate-500">תחזוקה/חימוש</div>
+            <div className="text-[10px] text-slate-500">
+              {tr('תחזוקה/חימוש', 'Upkeep/Mun.')}
+            </div>
             <div className="text-xs font-bold text-rose-700">
               -{stats.upkeepPerTurn + stats.projectedOverdraftSurcharge}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-slate-500">תזרים נטו/חודש</div>
+            <div className="text-[10px] text-slate-500">
+              {tr('תזרים נטו/חודש', 'Net Cashflow/mo')}
+            </div>
             <div
               className={`text-xs font-bold ${
                 stats.netIncomePerTurn >= 0 ? 'text-sky-700' : 'text-rose-700'
@@ -314,32 +358,39 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
 
         <div className="border-t border-slate-200 pt-2">
           <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-600 mb-1.5 tabular-nums">
-            <span>פירוט מקורות ההכנסה (תקרת תוצר {stats.gdpCeiling})</span>
-            <span>תקרת בונוס: +{stats.incomeBonusPct}% / 70%</span>
+            <span>
+              {tr(
+                `פירוט מקורות ההכנסה (תקרת תוצר ${stats.gdpCeiling})`,
+                `Revenue Breakdown (GDP Ceiling ${stats.gdpCeiling})`
+              )}
+            </span>
+            <span>
+              {tr('תקרת בונוס:', 'Bonus Cap:')} +{stats.incomeBonusPct}% / 70%
+            </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px] tabular-nums">
             <div className="bg-white border border-slate-200 rounded-lg px-2 py-1 flex items-center justify-between">
-              <span className="text-slate-500">תוצר בסיס</span>
+              <span className="text-slate-500">{tr('תוצר בסיס', 'Base GDP')}</span>
               <span className="font-bold text-slate-800">+{stats.baseIncome}</span>
             </div>
             <div className="bg-white border border-slate-200 rounded-lg px-2 py-1 flex items-center justify-between">
-              <span className="text-slate-500">תשתיות משק</span>
+              <span className="text-slate-500">{tr('תשתיות משק', 'Infrastructure')}</span>
               <span className="font-bold text-emerald-700">+{stats.econIncome}</span>
             </div>
             <div className="bg-white border border-slate-200 rounded-lg px-2 py-1 flex items-center justify-between">
-              <span className="text-slate-500">מו״פ כלכלי</span>
+              <span className="text-slate-500">{tr('מו״פ כלכלי', 'Tech R&D')}</span>
               <span className="font-bold text-amber-700">+{stats.techFlatIncome}</span>
             </div>
             <div className="bg-white border border-slate-200 rounded-lg px-2 py-1 flex items-center justify-between">
-              <span className="text-slate-500">שטחים כבושים</span>
+              <span className="text-slate-500">{tr('שטחים כבושים', 'Controlled')}</span>
               <span className="font-bold text-sky-700">+{stats.conqueredIncome}</span>
             </div>
             <div className="bg-white border border-slate-200 rounded-lg px-2 py-1 flex items-center justify-between">
-              <span className="text-slate-500">מסדרונות סחר</span>
+              <span className="text-slate-500">{tr('מסדרונות סחר', 'Trade Routes')}</span>
               <span className="font-bold text-teal-700">+{stats.tradeIncome}</span>
             </div>
             <div className="bg-white border border-slate-200 rounded-lg px-2 py-1 flex items-center justify-between">
-              <span className="text-slate-500">תקרת S-Curve</span>
+              <span className="text-slate-500">{tr('תקרת S-Curve', 'S-Curve Cap')}</span>
               <span className="font-bold text-violet-700">
                 {stats.baseIncome}/{stats.gdpCeiling}
               </span>
@@ -354,10 +405,10 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
           <div className="flex items-center justify-between text-xs font-bold text-slate-800 tabular-nums">
             <span className="flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-sky-600" />
-              אינטגרציה וחיל־מצב בשטחים כבושים
+              {tr('אינטגרציה וחיל־מצב בשטחים בשליטה', 'Territory Integration & Garrisons')}
             </span>
             <span className="text-[11px] text-slate-600">
-              חטיבות פנויות: {stats.availableBrigades}
+              {tr('חטיבות פנויות:', 'Available Brigades:')} {stats.availableBrigades}
             </span>
           </div>
 
@@ -378,15 +429,18 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
                     <div>
-                      <span className="font-bold text-slate-900">{t.nameHe}</span>
-                      <span className="text-slate-500 mr-2 text-[11px]">
-                        תפוקה נוכחית: +{currentMonthlyContribution} מיל׳/חודש ({pacPct}% / 85%)
+                      <span className="font-bold text-slate-900">
+                        {getNationName(t.id, t.nameHe, lang)}
+                      </span>
+                      <span className="text-slate-500 ms-2 text-[11px]">
+                        {tr('תפוקה נוכחית:', 'Current Yield:')} +{currentMonthlyContribution}{' '}
+                        {tr('מיל׳/חודש', 'M/mo')} ({pacPct}% / 85%)
                       </span>
                     </div>
                     {underGarrisoned && (
                       <span className="flex items-center gap-1 text-[10.5px] font-bold text-rose-700">
                         <AlertTriangle className="w-3 h-3" />
-                        חסר חיל־מצב
+                        {tr('חסר חיל־מצב', 'Under-Garrisoned')}
                       </span>
                     )}
                   </div>
@@ -407,14 +461,15 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
                     <div className="flex items-center gap-1.5">
                       <span className="text-slate-600 font-medium">
-                        חיל־מצב: {assigned}/{required} חטיבות
+                        {tr('חיל־מצב:', 'Garrison:')} {assigned}/{required}{' '}
+                        {tr('חטיבות', 'brigades')}
                       </span>
                       <button
                         type="button"
                         onClick={() => onAssignGarrison(t.id, -1)}
                         disabled={assigned <= 0}
                         className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                        title="הורד חטיבה לעתודה"
+                        title={tr('הורד חטיבה לעתודה', 'Return brigade to reserve')}
                       >
                         <Minus className="w-3 h-3" />
                       </button>
@@ -423,7 +478,7 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
                         onClick={() => onAssignGarrison(t.id, 1)}
                         disabled={stats.availableBrigades <= 1}
                         className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                        title="הצב חטיבת חיל־מצב"
+                        title={tr('הצב חטיבת חיל־מצב', 'Assign garrison brigade')}
                       >
                         <Plus className="w-3 h-3" />
                       </button>
@@ -442,7 +497,9 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
                               : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
                         }`}
                       >
-                        {t.stabilizationInvested ? 'ייצוב פעיל (+25% החודש)' : 'ייצוב מהיר (12 מיל׳)'}
+                        {t.stabilizationInvested
+                          ? tr('ייצוב פעיל (+25% החודש)', 'Stabilization Active (+25%)')
+                          : tr('ייצוב מהיר (12 מיל׳)', 'Fast Stabilize (12M)')}
                       </button>
                     )}
                   </div>
@@ -460,6 +517,7 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
           const isMax = currentLevel >= proj.maxLevel;
           const cost = proj.baseCost + currentLevel * 8;
           const enabled = !isMax && canSpend(cost);
+          const enProj = ECON_PROJECT_EN[proj.id];
 
           return (
             <div
@@ -468,25 +526,36 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="text-xs sm:text-sm font-bold text-slate-900">{proj.nameHe}</div>
-                  <div className="text-[11px] font-semibold text-sky-700">{proj.regionNoteHe}</div>
+                  <div className="text-xs sm:text-sm font-bold text-slate-900">
+                    {lang === 'en' && enProj ? enProj.name : proj.nameHe}
+                  </div>
+                  <div className="text-[11px] font-semibold text-sky-700">
+                    {lang === 'en' && enProj ? enProj.region : proj.regionNoteHe}
+                  </div>
                 </div>
                 <span className="text-xs font-mono font-bold text-slate-700 tabular-nums shrink-0">
-                  רמה {currentLevel}/{proj.maxLevel}
+                  {tr(`רמה ${currentLevel}/${proj.maxLevel}`, `Lv. ${currentLevel}/${proj.maxLevel}`)}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-600 leading-relaxed">{proj.descriptionHe}</p>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                {lang === 'en' && enProj ? enProj.desc : proj.descriptionHe}
+              </p>
               <div className="flex items-center justify-between gap-2 pt-1">
                 <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
-                  לרמה הבאה: +{proj.incomeGainPerLevel} הכנסה/חודש · +12 תקרת תוצר
-                  {proj.rpGainPerLevel > 0 ? ` · +${proj.rpGainPerLevel} מחקר` : ''}
-                  {proj.defenseGainPerLevel > 0 ? ` · +${proj.defenseGainPerLevel} הגנה` : ''}
+                  {tr('לרמה הבאה:', 'Next Level:')} +{proj.incomeGainPerLevel}{' '}
+                  {tr('הכנסה/חודש · +12 תקרת תוצר', 'income/mo · +12 GDP ceiling')}
+                  {proj.rpGainPerLevel > 0
+                    ? ` · +${proj.rpGainPerLevel} ${tr('מחקר', 'RP')}`
+                    : ''}
+                  {proj.defenseGainPerLevel > 0
+                    ? ` · +${proj.defenseGainPerLevel} ${tr('הגנה', 'def')}`
+                    : ''}
                 </div>
                 <button
                   type="button"
                   disabled={!enabled}
                   onClick={() => onUpgradeEconomy(proj.id)}
-                  className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold tabular-nums cursor-pointer ${
+                  className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold tabular-nums cursor-pointer shrink-0 ${
                     isMax
                       ? 'bg-emerald-50 text-emerald-700 border border-emerald-300 cursor-default'
                       : enabled
@@ -495,11 +564,11 @@ export const EconomyScoreTab: React.FC<EconomyScoreTabProps> = ({
                   }`}
                 >
                   {isMax ? (
-                    'מקסימום'
+                    tr('מקסימום', 'Max')
                   ) : (
                     <>
                       <Plus className="w-3.5 h-3.5" />
-                      שדרג ({cost} מיל׳)
+                      {tr(`שדרג (${cost} מיל׳)`, `Upgrade (${cost}M)`)}
                     </>
                   )}
                 </button>

@@ -12,6 +12,7 @@ import {
   FileText,
   RotateCcw,
   ChevronLeft,
+  ChevronRight,
   Map as MapIcon,
   SlidersHorizontal,
   Award,
@@ -42,7 +43,6 @@ import {
   executeDiplomacyOperation,
   executeEspionageOperation,
   exportSaveJson,
-  formatTurnDateHe,
   importSaveJson,
   investTerritoryStabilization,
   loadGameFromStorage,
@@ -69,6 +69,9 @@ import { EndGameModal } from './components/EndGameModal';
 import { CrisisModal } from './components/CrisisModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { LanguageSwitch } from './components/LanguageSwitch';
+import { useLanguage } from './i18n/LanguageContext';
+import { formatTurnDate, getRankTitle, localizeEngineText } from './i18n/locale';
 
 const SHORTCUT_TABS: CommandTab[] = [
   'MILITARY',
@@ -80,6 +83,7 @@ const SHORTCUT_TABS: CommandTab[] = [
 ];
 
 export function App() {
+  const { lang, tr } = useLanguage();
   const [savedOnDisk, setSavedOnDisk] = useState<GameSnapshot | null>(() => loadGameFromStorage());
   const [snapshot, setSnapshot] = useState<GameSnapshot | null>(null);
   const [activeTab, setActiveTab] = useState<CommandTab>('MILITARY');
@@ -104,26 +108,39 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [feedbackBanner]);
 
-  const applyFeedback = useCallback((res: ActionFeedback) => {
-    setSnapshot(res.snapshot);
-    setFeedbackBanner({ id: Date.now(), message: res.messageHe, ok: res.ok });
-    playGameSound(res.soundType, res.snapshot.soundEnabled);
-  }, []);
+  const applyFeedback = useCallback(
+    (res: ActionFeedback) => {
+      setSnapshot(res.snapshot);
+      setFeedbackBanner({
+        id: Date.now(),
+        message: localizeEngineText(res.messageHe, lang),
+        ok: res.ok,
+      });
+      playGameSound(res.soundType, res.snapshot.soundEnabled);
+    },
+    [lang]
+  );
 
-  const handleStartNewGame = useCallback((difficulty: DifficultyLevel) => {
-    const fresh = createNewGameSnapshot(difficulty, true);
-    setSnapshot(fresh);
-    setActiveTab('MILITARY');
-    setFeedbackBanner({
-      id: Date.now(),
-      message: 'מערכה חדשה יצאה לדרך! בחר יעד במפה או פתח בפיתוח הכלכלה וההגנה.',
-      ok: true,
-    });
-    void unlockAudioContext().then(() => {
-      playGameSound('turn', true);
-      startAmbientBed(true);
-    });
-  }, []);
+  const handleStartNewGame = useCallback(
+    (difficulty: DifficultyLevel) => {
+      const fresh = createNewGameSnapshot(difficulty, true);
+      setSnapshot(fresh);
+      setActiveTab('MILITARY');
+      setFeedbackBanner({
+        id: Date.now(),
+        message: tr(
+          'מערכה חדשה יצאה לדרך! בחר יעד במפה או פתח בפיתוח הכלכלה וההגנה.',
+          'New campaign launched! Select a region on the map or invest in domestic growth and defense.'
+        ),
+        ok: true,
+      });
+      void unlockAudioContext().then(() => {
+        playGameSound('turn', true);
+        startAmbientBed(true);
+      });
+    },
+    [tr]
+  );
 
   const handleContinueGame = useCallback(() => {
     const loaded = loadGameFromStorage();
@@ -136,32 +153,41 @@ export function App() {
     }
   }, []);
 
-  const handleImportSaveFile = useCallback((rawJson: string) => {
-    const imported = importSaveJson(rawJson);
-    if (!imported) {
+  const handleImportSaveFile = useCallback(
+    (rawJson: string) => {
+      const imported = importSaveJson(rawJson);
+      if (!imported) {
+        setFeedbackBanner({
+          id: Date.now(),
+          message: tr(
+            'קובץ השמירה אינו תקין או פגום ולא ניתן היה לטעון אותו.',
+            'The save file is invalid or corrupted and could not be loaded.'
+          ),
+          ok: false,
+        });
+        return;
+      }
+      const playable: GameSnapshot = {
+        ...imported,
+        gameState: imported.gameState === 'TITLE_MENU' ? 'PLAYING' : imported.gameState,
+      };
+      setSnapshot(playable);
+      saveGameToStorage(playable);
+      setSavedOnDisk(playable);
       setFeedbackBanner({
         id: Date.now(),
-        message: 'קובץ השמירה אינו תקין או פגום ולא ניתן היה לטעון אותו.',
-        ok: false,
+        message: tr(
+          `המערכה יובאה בהצלחה (חודש ${playable.turnNumber}).`,
+          `Campaign imported successfully (Month ${playable.turnNumber}).`
+        ),
+        ok: true,
       });
-      return;
-    }
-    const playable: GameSnapshot = {
-      ...imported,
-      gameState: imported.gameState === 'TITLE_MENU' ? 'PLAYING' : imported.gameState,
-    };
-    setSnapshot(playable);
-    saveGameToStorage(playable);
-    setSavedOnDisk(playable);
-    setFeedbackBanner({
-      id: Date.now(),
-      message: `המערכה יובאה בהצלחה (חודש ${playable.turnNumber}).`,
-      ok: true,
-    });
-    void unlockAudioContext().then(() => {
-      playGameSound('turn', playable.soundEnabled);
-    });
-  }, []);
+      void unlockAudioContext().then(() => {
+        playGameSound('turn', playable.soundEnabled);
+      });
+    },
+    [tr]
+  );
 
   const handleExportSave = useCallback(() => {
     if (!snapshot) return;
@@ -175,10 +201,13 @@ export function App() {
     URL.revokeObjectURL(url);
     setFeedbackBanner({
       id: Date.now(),
-      message: `קובץ גיבוי שמירה לחודש ${snapshot.turnNumber} הורד למכשיר.`,
+      message: tr(
+        `קובץ גיבוי שמירה לחודש ${snapshot.turnNumber} הורד למכשיר.`,
+        `Backup save file for Month ${snapshot.turnNumber} downloaded.`
+      ),
       ok: true,
     });
-  }, [snapshot]);
+  }, [snapshot, tr]);
 
   const handleSelectNation = useCallback((nationId: string) => {
     setSnapshot((prev) => {
@@ -309,25 +338,26 @@ export function App() {
             </div>
             <div>
               <div className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight whitespace-nowrap">
-                מדינת ישראל — פיקוד עליון
+                {tr('מדינת ישראל — פיקוד עליון', 'State of Israel — Strategic Command')}
               </div>
               <div className="text-xs text-sky-700 font-bold tabular-nums whitespace-nowrap">
-                חודש {snapshot.turnNumber} · {formatTurnDateHe(snapshot.turnNumber)}
+                {tr('חודש', 'Month')} {snapshot.turnNumber} ·{' '}
+                {formatTurnDate(snapshot.turnNumber, lang)}
               </div>
             </div>
           </div>
 
           {/* Zone 2: National KPIs */}
-          <div className="hidden xl:flex items-center gap-3.5 tabular-nums text-xs">
+          <div className="hidden xl:flex items-center gap-3 tabular-nums text-xs">
             <div className="flex items-center gap-1.5">
               <Coins className="w-4 h-4 text-emerald-600" />
-              <span className="text-slate-500">תקציב:</span>
+              <span className="text-slate-500">{tr('תקציב:', 'Treasury:')}</span>
               <span
                 className={`font-bold ${
                   snapshot.israel.treasury < 0 ? 'text-rose-700' : 'text-slate-900'
                 }`}
               >
-                {snapshot.israel.treasury} מיל׳ ₪
+                {snapshot.israel.treasury} {tr('מיל׳ ₪', 'M')}
               </span>
               <span
                 className={`font-bold ${
@@ -341,9 +371,12 @@ export function App() {
 
             <div className="w-px h-4 bg-slate-200" />
 
-            <div className="flex items-center gap-1.5" title="מלאי חימוש וגיחות חודשי">
+            <div
+              className="flex items-center gap-1.5"
+              title={tr('מלאי חימוש וגיחות חודשי', 'Monthly munitions & sortie stock')}
+            >
               <Flame className="w-4 h-4 text-amber-600" />
-              <span className="text-slate-500">חימוש:</span>
+              <span className="text-slate-500">{tr('חימוש:', 'Munitions:')}</span>
               <span
                 className={`font-bold ${
                   snapshot.israel.munitionsStock <= 2 ? 'text-rose-700' : 'text-slate-900'
@@ -357,15 +390,17 @@ export function App() {
 
             <div className="flex items-center gap-1.5">
               <Cpu className="w-4 h-4 text-amber-600" />
-              <span className="text-slate-500">מחקר:</span>
-              <span className="font-bold text-amber-700">+{stats.researchPerTurn}/חודש</span>
+              <span className="text-slate-500">{tr('מחקר:', 'R&D:')}</span>
+              <span className="font-bold text-amber-700">
+                +{stats.researchPerTurn}/{tr('חודש', 'mo')}
+              </span>
             </div>
 
             <div className="w-px h-4 bg-slate-200" />
 
             <div className="flex items-center gap-1.5">
               <Swords className="w-4 h-4 text-rose-600" />
-              <span className="text-slate-500">תקיפה:</span>
+              <span className="text-slate-500">{tr('תקיפה:', 'Offense:')}</span>
               <span className="font-bold text-slate-900">{stats.offensePower}</span>
             </div>
 
@@ -373,7 +408,7 @@ export function App() {
 
             <div className="flex items-center gap-1.5">
               <Shield className="w-4 h-4 text-sky-600" />
-              <span className="text-slate-500">הגנה:</span>
+              <span className="text-slate-500">{tr('הגנה:', 'Defense:')}</span>
               <span className="font-bold text-slate-900">
                 {stats.defensePower} ({stats.airInterceptChance}%)
               </span>
@@ -383,7 +418,7 @@ export function App() {
 
             <div className="flex items-center gap-1.5">
               <HeartPulse className="w-4 h-4 text-emerald-600" />
-              <span className="text-slate-500">חוסן:</span>
+              <span className="text-slate-500">{tr('חוסן:', 'Resilience:')}</span>
               <span
                 className={`font-bold ${
                   snapshot.israel.stability >= 60
@@ -401,7 +436,7 @@ export function App() {
 
             <div className="flex items-center gap-1.5">
               <Globe2 className="w-4 h-4 text-blue-600" />
-              <span className="text-slate-500">שליטה:</span>
+              <span className="text-slate-500">{tr('שליטה:', 'Control:')}</span>
               <span className="font-bold text-blue-700">
                 {controlledCount}/{snapshot.nations.length}
               </span>
@@ -411,7 +446,10 @@ export function App() {
 
             <div
               className="flex items-center gap-1.5"
-              title="מדד איום אסטרטגי אזורי (בהגעה ל-100% הציר האזורי משיג יתרון מכריע)"
+              title={tr(
+                'מדד איום אסטרטגי אזורי (בהגעה ל-100% הציר האזורי משיג יתרון מכריע)',
+                'Regional Strategic Threat Clock (at 100% the regional axis gains decisive escalation)'
+              )}
             >
               <AlertTriangle
                 className={`w-4 h-4 ${
@@ -420,7 +458,7 @@ export function App() {
                     : 'text-amber-600'
                 }`}
               />
-              <span className="text-slate-500">איום:</span>
+              <span className="text-slate-500">{tr('איום:', 'Threat:')}</span>
               <span
                 className={`font-bold ${
                   snapshot.israel.endgameCounters.strategicThreatClock >= 75
@@ -434,9 +472,12 @@ export function App() {
 
             <div className="w-px h-4 bg-slate-200" />
 
-            <div className="flex items-center gap-1.5" title={stats.score.rankTitleHe}>
+            <div
+              className="flex items-center gap-1.5"
+              title={getRankTitle(stats.score.rankTitleHe, lang)}
+            >
               <Award className="w-4 h-4 text-amber-600" />
-              <span className="text-slate-500">ניקוד:</span>
+              <span className="text-slate-500">{tr('ניקוד:', 'Score:')}</span>
               <span className="font-bold text-amber-700">{stats.score.totalScore}</span>
             </div>
           </div>
@@ -445,12 +486,17 @@ export function App() {
           <div className="flex items-center gap-1.5 shrink-0">
             <div
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs tabular-nums whitespace-nowrap"
-              title="הכנסה חודשית קבועה לקופת המדינה (גדלה בכל חודש, מחקר וכיבוש)"
+              title={tr(
+                'הכנסה חודשית קבועה לקופת המדינה (גדלה בכל חודש, מחקר וכיבוש)',
+                'Gross monthly treasury revenue (scales with growth, tech, and stabilized territory)'
+              )}
             >
               <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
-              <span className="text-slate-600 hidden sm:inline">הכנסה חודשית:</span>
+              <span className="text-slate-600 hidden sm:inline">
+                {tr('הכנסה חודשית:', 'Monthly Revenue:')}
+              </span>
               <span className="font-extrabold text-emerald-700">
-                +{stats.totalIncomePerTurn} מיל׳
+                +{stats.totalIncomePerTurn} {tr('מיל׳', 'M')}
               </span>
             </div>
 
@@ -458,20 +504,22 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setShowPastSummary(true)}
-                title="צפה בדוח השינויים של החודש האחרון"
+                title={tr('צפה בדוח השינויים של החודש האחרון', 'View latest monthly report')}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
                 <FileText className="w-3.5 h-3.5 text-sky-600" />
-                <span className="hidden md:inline">דוח חודש</span>
+                <span className="hidden md:inline">{tr('דוח חודש', 'Report')}</span>
               </button>
             )}
 
             <PWAInstallButton />
 
+            <LanguageSwitch />
+
             <button
               type="button"
               onClick={handleExportSave}
-              title="ייצוא גיבוי שמירה (.json)"
+              title={tr('ייצוא גיבוי שמירה (.json)', 'Export save backup (.json)')}
               className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer shrink-0"
             >
               <Download className="w-4 h-4" />
@@ -480,7 +528,11 @@ export function App() {
             <button
               type="button"
               onClick={handleToggleSound}
-              title={snapshot.soundEnabled ? 'השתק צלילים (קיצור: M)' : 'הפעל צלילים (קיצור: M)'}
+              title={
+                snapshot.soundEnabled
+                  ? tr('השתק צלילים (קיצור: M)', 'Mute audio (Shortcut: M)')
+                  : tr('הפעל צלילים (קיצור: M)', 'Unmute audio (Shortcut: M)')
+              }
               className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer shrink-0"
             >
               {snapshot.soundEnabled ? (
@@ -493,7 +545,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setSnapshot({ ...snapshot, gameState: 'TITLE_MENU' })}
-              title="תפריט ראשי / משחק חדש"
+              title={tr('תפריט ראשי / משחק חדש', 'Main Menu / New Campaign')}
               className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer shrink-0"
             >
               <RotateCcw className="w-4 h-4" />
@@ -504,8 +556,12 @@ export function App() {
               onClick={handleEndTurn}
               className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs sm:text-sm cursor-pointer shadow-sm whitespace-nowrap shrink-0"
             >
-              <span>סיים חודש</span>
-              <ChevronLeft className="w-4 h-4" />
+              <span>{tr('סיים חודש', 'End Month')}</span>
+              {lang === 'en' ? (
+                <ChevronRight className="w-4 h-4" />
+              ) : (
+                <ChevronLeft className="w-4 h-4" />
+              )}
             </button>
           </div>
         </div>
@@ -517,7 +573,8 @@ export function App() {
               snapshot.israel.treasury < 0 ? 'text-rose-700' : 'text-emerald-700'
             }`}
           >
-            קופה: {snapshot.israel.treasury} ({stats.netIncomePerTurn >= 0 ? '+' : ''}
+            {tr('קופה:', 'Treasury:')} {snapshot.israel.treasury} (
+            {stats.netIncomePerTurn >= 0 ? '+' : ''}
             {stats.netIncomePerTurn})
           </span>
           <span
@@ -525,20 +582,23 @@ export function App() {
               snapshot.israel.munitionsStock <= 2 ? 'text-rose-700' : 'text-amber-700'
             }`}
           >
-            חימוש: {snapshot.israel.munitionsStock}/{snapshot.israel.munitionsMaxCapacity}
+            {tr('חימוש:', 'Munitions:')} {snapshot.israel.munitionsStock}/
+            {snapshot.israel.munitionsMaxCapacity}
           </span>
           <span className="shrink-0 text-amber-700 font-semibold">
-            מו״פ: +{stats.researchPerTurn}/חודש
+            {tr('מו״פ:', 'R&D:')} +{stats.researchPerTurn}/{tr('חודש', 'mo')}
           </span>
-          <span className="shrink-0 text-rose-700 font-semibold">תקיפה: {stats.offensePower}</span>
+          <span className="shrink-0 text-rose-700 font-semibold">
+            {tr('תקיפה:', 'Offense:')} {stats.offensePower}
+          </span>
           <span className="shrink-0 text-sky-700 font-semibold">
-            הגנה: {stats.defensePower} ({stats.airInterceptChance}%)
+            {tr('הגנה:', 'Defense:')} {stats.defensePower} ({stats.airInterceptChance}%)
           </span>
           <span className="shrink-0 text-emerald-700 font-semibold">
-            חוסן: {snapshot.israel.stability}%
+            {tr('חוסן:', 'Resilience:')} {snapshot.israel.stability}%
           </span>
           <span className="shrink-0 text-blue-700 font-semibold">
-            שליטה: {controlledCount}/{snapshot.nations.length}
+            {tr('שליטה:', 'Control:')} {controlledCount}/{snapshot.nations.length}
           </span>
           <span
             className={`shrink-0 font-semibold ${
@@ -547,10 +607,10 @@ export function App() {
                 : 'text-slate-700'
             }`}
           >
-            איום: {snapshot.israel.endgameCounters.strategicThreatClock}%
+            {tr('איום:', 'Threat:')} {snapshot.israel.endgameCounters.strategicThreatClock}%
           </span>
           <span className="shrink-0 text-amber-700 font-semibold">
-            ניקוד: {stats.score.totalScore}
+            {tr('ניקוד:', 'Score:')} {stats.score.totalScore}
           </span>
         </div>
       </header>
@@ -588,7 +648,7 @@ export function App() {
           }`}
         >
           <MapIcon className="w-4 h-4" />
-          מפה אסטרטגית
+          {tr('מפה אסטרטגית', 'Strategic Map')}
         </button>
         <button
           type="button"
@@ -600,7 +660,7 @@ export function App() {
           }`}
         >
           <SlidersHorizontal className="w-4 h-4" />
-          פיקוד ופעולות
+          {tr('פיקוד ופעולות', 'Command & Ops')}
         </button>
       </div>
 

@@ -27,6 +27,15 @@ import {
   TelegraphedIntent,
 } from '../types/game';
 import { formatIntelRange, isNationAdjacentToControlled } from '../engine/gameEngine';
+import { useLanguage } from '../i18n/LanguageContext';
+import {
+  getNationCapital,
+  getNationName,
+  localizeEngineText,
+  RELATION_LABELS,
+  SEA_LABEL_EN,
+  SETTLEMENT_EN,
+} from '../i18n/locale';
 
 interface MiddleEastMapProps {
   nations: Nation[];
@@ -49,22 +58,12 @@ const MAP_MAX_BOUNDS: L.LatLngBoundsExpression = [
 
 type MapLayerMode = 'atlas' | 'tactical' | 'osm';
 
-const CHOROPLETH_MODES: { id: MapChoroplethMode; labelHe: string }[] = [
-  { id: 'DIPLOMATIC', labelHe: 'מדיני' },
-  { id: 'INTEL_FOG', labelHe: 'ערפל מודיעין' },
-  { id: 'THREAT_PROXY', labelHe: 'איום וציר' },
-  { id: 'ECONOMY_INTEGRATION', labelHe: 'כלכלה וייצוב' },
+const CHOROPLETH_MODES: { id: MapChoroplethMode; labelHe: string; labelEn: string }[] = [
+  { id: 'DIPLOMATIC', labelHe: 'מדיני', labelEn: 'Diplomatic' },
+  { id: 'INTEL_FOG', labelHe: 'ערפל מודיעין', labelEn: 'Intel Fog' },
+  { id: 'THREAT_PROXY', labelHe: 'איום וציר', labelEn: 'Threat & Axis' },
+  { id: 'ECONOMY_INTEGRATION', labelHe: 'כלכלה וייצוב', labelEn: 'Economy & Control' },
 ];
-
-const RELATION_LABELS_HE: Record<DiplomaticRelation, string> = {
-  SOVEREIGN: 'ריבונות ישראלית מלאה',
-  CONQUERED: 'שליטה ישראלית',
-  ALLIED: 'ברית אסטרטגית',
-  PEACE: 'הסכם שלום',
-  NEUTRAL: 'ניטרלי',
-  HOSTILE: 'עוינות פעילה',
-  WAR: 'מצב מלחמה',
-};
 
 const RELATION_TEXT_COLOR: Record<DiplomaticRelation, string> = {
   SOVEREIGN: 'text-blue-700',
@@ -261,6 +260,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
   onSelectNation,
   onQuickTabJump,
 }) => {
+  const { lang, tr } = useLanguage();
   const [mapMode, setMapMode] = useState<'REGION' | 'ISRAEL_ZOOM'>('REGION');
   const [cameraTrigger, setCameraTrigger] = useState<number>(0);
   const [mapTypeId, setMapTypeId] = useState<MapLayerMode>('atlas');
@@ -538,13 +538,14 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
       });
 
       SEA_LABELS.forEach((sea) => {
+        const seaName = lang === 'en' ? (SEA_LABEL_EN[sea.id] ?? sea.nameHe) : sea.nameHe;
         const icon = L.divIcon({
           className: 'custom-map-div-icon',
           iconSize: [0, 0],
           iconAnchor: [0, 0],
-          html: `<div class="-translate-x-1/2 -translate-y-1/2 text-[11px] font-semibold tracking-wide text-sky-700/75 whitespace-nowrap pointer-events-none select-none" dir="rtl">${escapeHtml(
-            sea.nameHe
-          )}</div>`,
+          html: `<div class="-translate-x-1/2 -translate-y-1/2 text-[11px] font-semibold tracking-wide text-sky-700/75 whitespace-nowrap pointer-events-none select-none" dir="${
+            lang === 'en' ? 'ltr' : 'rtl'
+          }">${escapeHtml(seaName)}</div>`,
         });
         L.marker([sea.lat, sea.lng], {
           icon,
@@ -560,7 +561,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
       osmLayer.addTo(map);
       osmTileLayerRef.current = osmLayer;
     }
-  }, [mapTypeId]);
+  }, [mapTypeId, lang]);
 
   // Camera sync on mode switch
   useEffect(() => {
@@ -763,22 +764,26 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
         ? `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="w-3 h-3 text-rose-100 shrink-0"><polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"></polyline><line x1="13" x2="19" y1="19" y2="13"></line><line x1="16" x2="20" y1="16" y2="20"></line><line x1="19" x2="21" y1="21" y2="19"></line><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5"></polyline><line x1="5" x2="9" y1="14" y2="18"></line><line x1="7" x2="4" y1="17" y2="20"></line><line x1="3" x2="5" y1="19" y2="21"></line></svg>`
         : '';
 
+      const nationName = getNationName(nation.id, nation.nameHe, lang);
+      const telegraphSummary = telegraph ? localizeEngineText(telegraph.summaryHe, lang) : '';
+
       const telegraphBadgeHtml =
         telegraph && !isIsrael && nation.relation !== 'CONQUERED'
-          ? `<span title="${escapeHtml(telegraph.summaryHe)}" class="text-[9.5px] font-black px-1 rounded ${
+          ? `<span title="${escapeHtml(telegraphSummary)}" class="text-[9.5px] font-black px-1 rounded ${
               telegraph.severity === 'high'
                 ? 'bg-amber-300 text-slate-950'
                 : 'bg-slate-200 text-slate-800'
             }">!</span>`
           : '';
 
+      const warLabel = lang === 'en' ? 'WAR' : 'מלחמה';
       const modeSubTagHtml =
         choroplethMode === 'INTEL_FOG' && !isIsrael && nation.relation !== 'CONQUERED'
           ? `<span class="text-[9.5px] opacity-90 font-mono tabular-nums">${nation.intelClarityPct ?? 45}%</span>`
           : choroplethMode === 'ECONOMY_INTEGRATION' && nation.relation === 'CONQUERED'
             ? `<span class="text-[9.5px] opacity-95 font-mono tabular-nums">${Math.round((nation.pacificationProgress ?? 0.15) * 100)}%</span>`
             : isWar
-              ? `<span class="text-[9.5px] font-extrabold text-rose-100 whitespace-nowrap">· מלחמה</span>`
+              ? `<span class="text-[9.5px] font-extrabold text-rose-100 whitespace-nowrap">· ${warLabel}</span>`
               : '';
 
       const icon = L.divIcon({
@@ -786,11 +791,13 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
         iconSize: [0, 0],
         iconAnchor: [0, 0],
         html: `
-          <div class="relative -translate-x-1/2 -translate-y-1/2 inline-flex items-center justify-center cursor-pointer select-none" dir="rtl">
+          <div class="relative -translate-x-1/2 -translate-y-1/2 inline-flex items-center justify-center cursor-pointer select-none" dir="${
+            lang === 'en' ? 'ltr' : 'rtl'
+          }">
             ${warRingsHtml}
             <div class="relative z-10 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border shadow-sm transition-transform duration-150 ${pillClasses}">
               ${warIconHtml}
-              <span class="text-[11px] font-bold whitespace-nowrap">${escapeHtml(nation.nameHe)}</span>
+              <span class="text-[11px] font-bold whitespace-nowrap">${escapeHtml(nationName)}</span>
               ${modeSubTagHtml}
               ${telegraphBadgeHtml}
             </div>
@@ -809,7 +816,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
 
       marker.addTo(group);
     });
-  }, [nations, selectedNationId, mapMode, choroplethMode, telegraphedByNationId]);
+  }, [nations, selectedNationId, mapMode, choroplethMode, telegraphedByNationId, lang]);
 
   // Game Layer 5: Minimal Unified Homeland Settlements (Zoomed View - pure visual layer)
   useEffect(() => {
@@ -825,9 +832,16 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
           ? 'w-2.5 h-2.5 bg-blue-700'
           : 'w-2 h-2 bg-sky-600';
 
+      const settlementName =
+        lang === 'en' ? (SETTLEMENT_EN[settlement.id]?.name ?? settlement.nameHe) : settlement.nameHe;
+      const settlementRegion =
+        lang === 'en'
+          ? (SETTLEMENT_EN[settlement.id]?.region ?? settlement.regionHe)
+          : settlement.regionHe;
+
       const labelHtml = showSettlementLabels
         ? `<span class="text-[10px] font-bold text-slate-900 bg-white/95 border border-slate-300 px-1.5 py-0.5 rounded whitespace-nowrap shadow-sm">${escapeHtml(
-            settlement.nameHe
+            settlementName
           )}</span>`
         : '';
 
@@ -836,7 +850,9 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
         iconSize: [0, 0],
         iconAnchor: [0, 0],
         html: `
-          <div class="inline-flex items-center gap-1 -translate-x-1/2 -translate-y-1/2 cursor-pointer group" dir="rtl">
+          <div class="inline-flex items-center gap-1 -translate-x-1/2 -translate-y-1/2 cursor-pointer group" dir="${
+            lang === 'en' ? 'ltr' : 'rtl'
+          }">
             <span class="rounded-full border-2 border-white shadow-sm transition-transform duration-150 group-hover:scale-125 ${dotClass}"></span>
             ${labelHtml}
           </div>
@@ -846,14 +862,22 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
       const marker = L.marker([settlement.lat, settlement.lng], {
         icon,
         zIndexOffset: isJerusalem ? 800 : 650,
-        title: `${settlement.nameHe} · ${settlement.regionHe}`,
+        title: `${settlementName} · ${settlementRegion}`,
       });
 
+      const regionLabel = lang === 'en' ? 'Region' : 'אזור';
+      const sovereignText =
+        lang === 'en'
+          ? 'Sovereign part of the State of Israel'
+          : 'חלק ריבוני ממדינת ישראל';
+
       marker.bindPopup(
-        `<div class="text-right text-slate-900 min-w-[165px] p-0.5" dir="rtl">
-          <div class="text-xs font-extrabold text-blue-900">${escapeHtml(settlement.nameHe)}</div>
-          <div class="text-[11px] text-slate-700 mt-0.5">אזור: ${escapeHtml(settlement.regionHe)}</div>
-          <div class="text-[10.5px] font-semibold text-blue-700 mt-1">חלק ריבוני ממדינת ישראל</div>
+        `<div class="text-start text-slate-900 min-w-[165px] p-0.5" dir="${
+          lang === 'en' ? 'ltr' : 'rtl'
+        }">
+          <div class="text-xs font-extrabold text-blue-900">${escapeHtml(settlementName)}</div>
+          <div class="text-[11px] text-slate-700 mt-0.5">${regionLabel}: ${escapeHtml(settlementRegion)}</div>
+          <div class="text-[10.5px] font-semibold text-blue-700 mt-1">${sovereignText}</div>
         </div>`,
         { closeButton: true }
       );
@@ -864,7 +888,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
 
       marker.addTo(group);
     });
-  }, [visibleSettlements, showSettlementLabels]);
+  }, [visibleSettlements, showSettlementLabels, lang]);
 
   const selectedTelegraph = telegraphedByNationId.get(selectedNation.id);
 
@@ -885,7 +909,10 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
                 : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
             }`}
           >
-            המזרח התיכון ({controlledCount}/{nations.length})
+            {tr(
+              `המזרח התיכון (${controlledCount}/${nations.length})`,
+              `Middle East (${controlledCount}/${nations.length})`
+            )}
           </button>
 
           <button
@@ -902,7 +929,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
             }`}
           >
             <MapPin className="w-3.5 h-3.5" />
-            גבולות ישראל
+            {tr('גבולות ישראל', 'Israel Borders')}
           </button>
 
           <button
@@ -915,7 +942,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
             }`}
           >
             <Radar className="w-3.5 h-3.5" />
-            כיפת הגנה
+            {tr('כיפת הגנה', 'Defense Shield')}
           </button>
 
           {(mapMode === 'ISRAEL_ZOOM' || currentZoom >= 8) && (
@@ -929,7 +956,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
               }`}
             >
               <Eye className="w-3.5 h-3.5" />
-              שמות יישובים
+              {tr('שמות יישובים', 'City Labels')}
             </button>
           )}
         </div>
@@ -948,7 +975,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
                     : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                {m.labelHe}
+                {lang === 'en' ? m.labelEn : m.labelHe}
               </button>
             ))}
           </div>
@@ -957,9 +984,9 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
           <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200">
             <Layers className="w-3.5 h-3.5 text-slate-400 mx-1" />
             {[
-              { id: 'atlas' as const, labelHe: 'אטלס' },
-              { id: 'tactical' as const, labelHe: 'טקטי' },
-              { id: 'osm' as const, labelHe: 'OSM' },
+              { id: 'atlas' as const, labelHe: 'אטלס', labelEn: 'Atlas' },
+              { id: 'tactical' as const, labelHe: 'טקטי', labelEn: 'Tactical' },
+              { id: 'osm' as const, labelHe: 'OSM', labelEn: 'OSM' },
             ].map((mode) => (
               <button
                 key={mode.id}
@@ -971,7 +998,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
                     : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                {mode.labelHe}
+                {lang === 'en' ? mode.labelEn : mode.labelHe}
               </button>
             ))}
           </div>
@@ -990,37 +1017,44 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
         {/* Selected Territory Compact Daylight Info Card */}
         <div
           key={selectedNation.id}
-          className="animate-tabSwap absolute bottom-3 right-3 left-3 sm:left-auto sm:w-80 bg-white/95 backdrop-blur-md border border-slate-200 rounded-xl p-3 shadow-xl z-[900]"
+          className="animate-tabSwap absolute bottom-3 start-3 end-3 sm:start-auto sm:w-80 bg-white/95 backdrop-blur-md border border-slate-200 rounded-xl p-3 shadow-xl z-[900]"
         >
           <div className="flex items-start justify-between gap-2 mb-1">
             <div>
               <h3 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
-                {selectedNation.nameHe}
+                {getNationName(selectedNation.id, selectedNation.nameHe, lang)}
               </h3>
               <p className="text-xs text-slate-600">
-                בירה: {selectedNation.capitalHe} ·{' '}
+                {tr('בירה:', 'Capital:')}{' '}
+                {getNationCapital(selectedNation.id, selectedNation.capitalHe, lang)} ·{' '}
                 <span className={`font-bold ${RELATION_TEXT_COLOR[selectedNation.relation]}`}>
-                  {RELATION_LABELS_HE[selectedNation.relation]}
+                  {RELATION_LABELS[lang][selectedNation.relation]}
                 </span>
               </p>
             </div>
             {selectedNation.id !== 'israel' && selectedNation.relation !== 'CONQUERED' && (
               <span className="text-[11px] font-semibold text-slate-700 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded whitespace-nowrap">
-                {isSelectedAdjacent ? 'גבול משותף' : 'טווח אווירי/ימי'}
+                {isSelectedAdjacent
+                  ? tr('גבול משותף', 'Shared Border')
+                  : tr('טווח אווירי/ימי', 'Air/Sea Range')}
               </span>
             )}
           </div>
 
           {selectedTelegraph && (
             <div className="mb-2 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
-              מודיעין מקדים: {selectedTelegraph.summaryHe}
+              {tr('מודיעין מקדים:', 'Early Intel:')}{' '}
+              {localizeEngineText(selectedTelegraph.summaryHe, lang)}
             </div>
           )}
 
           {selectedNation.id === 'israel' ? (
             <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-200">
               <span className="text-blue-700 font-semibold">
-                14 ערים ויישובים מאוחדים בשליטה מלאה
+                {tr(
+                  '14 ערים ויישובים מאוחדים בשליטה מלאה',
+                  '14 cities & communities united under sovereignty'
+                )}
               </span>
               {mapMode !== 'ISRAEL_ZOOM' && (
                 <button
@@ -1031,7 +1065,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
                   }}
                   className="text-sky-700 hover:text-sky-800 font-bold underline cursor-pointer"
                 >
-                  התמקד בישראל
+                  {tr('התמקד בישראל', 'Focus on Israel')}
                 </button>
               )}
             </div>
@@ -1039,20 +1073,21 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
             <div className="space-y-1.5 pt-2 border-t border-slate-200 text-xs tabular-nums">
               <div className="flex items-center justify-between text-sky-700 font-semibold">
                 <span>
-                  הכנסה חודשית: +
+                  {tr('הכנסה חודשית:', 'Monthly Yield:')} +
                   {Math.round(
                     selectedNation.gdpPerTurn * (selectedNation.pacificationProgress ?? 0.15)
                   )}{' '}
-                  מיל׳ ₪
+                  {tr('מיל׳ ₪', 'M ILS')}
                 </span>
                 <span>
-                  ייצוב: {Math.round((selectedNation.pacificationProgress ?? 0.15) * 100)}% / 85%
+                  {tr('ייצוב:', 'Control:')}{' '}
+                  {Math.round((selectedNation.pacificationProgress ?? 0.15) * 100)}% / 85%
                 </span>
               </div>
               <div className="flex items-center justify-between text-[11px] text-slate-600">
                 <span>
-                  חיל־מצב: {selectedNation.assignedGarrisonUnits ?? 0}/
-                  {selectedNation.requiredGarrisonUnits ?? 2} חטיבות
+                  {tr('חיל־מצב:', 'Garrison:')} {selectedNation.assignedGarrisonUnits ?? 0}/
+                  {selectedNation.requiredGarrisonUnits ?? 2} {tr('חטיבות', 'brigades')}
                 </span>
                 {onQuickTabJump && (
                   <button
@@ -1060,7 +1095,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
                     onClick={() => onQuickTabJump('ECONOMY')}
                     className="text-sky-700 hover:text-sky-800 font-bold underline cursor-pointer"
                   >
-                    ניהול חיל־מצב
+                    {tr('ניהול חיל־מצב', 'Manage Garrison')}
                   </button>
                 )}
               </div>
@@ -1069,7 +1104,9 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
             <div className="space-y-2 pt-2 border-t border-slate-200">
               <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
                 <div className="bg-rose-50 border border-rose-200 rounded-lg py-1 px-1.5">
-                  <div className="text-[10px] text-slate-600">כוח צבאי</div>
+                  <div className="text-[10px] text-slate-600">
+                    {tr('כוח צבאי', 'Military')}
+                  </div>
                   <div className="text-xs font-bold text-rose-700">
                     {formatIntelRange(
                       selectedNation.militaryPower,
@@ -1078,13 +1115,15 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
                   </div>
                 </div>
                 <div className="bg-amber-50 border border-amber-200 rounded-lg py-1 px-1.5">
-                  <div className="text-[10px] text-slate-600">סוללות והגנה</div>
+                  <div className="text-[10px] text-slate-600">
+                    {tr('סוללות והגנה', 'Defense / AA')}
+                  </div>
                   <div className="text-xs font-bold text-amber-800">
                     {formatIntelRange(
                       selectedNation.defenseRating,
                       selectedNation.intelClarityPct ?? 45
                     )}{' '}
-                    (נ״מ{' '}
+                    ({tr('נ״מ', 'AA')}{' '}
                     {formatIntelRange(
                       selectedNation.airDefense,
                       selectedNation.intelClarityPct ?? 45
@@ -1093,9 +1132,9 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
                   </div>
                 </div>
                 <div className="bg-emerald-50 border border-emerald-200 rounded-lg py-1 px-1.5">
-                  <div className="text-[10px] text-slate-600">תל״ג</div>
+                  <div className="text-[10px] text-slate-600">{tr('תל״ג', 'GDP')}</div>
                   <div className="text-xs font-bold text-emerald-700">
-                    {selectedNation.gdpPerTurn} מיל׳
+                    {selectedNation.gdpPerTurn} {tr('מיל׳', 'M')}
                   </div>
                 </div>
               </div>
@@ -1107,26 +1146,28 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
                 selectedNation.sanctionedTurnsLeft > 0) && (
                 <div className="flex flex-wrap gap-2 text-[10.5px] font-semibold tabular-nums">
                   {selectedNation.spyNetworkPlanted && (
-                    <span className="text-violet-700">• רשת ריגול פעילה</span>
+                    <span className="text-violet-700">
+                      • {tr('רשת ריגול פעילה', 'Spy Network Active')}
+                    </span>
                   )}
                   {selectedNation.electronicJammedTurnsLeft > 0 && (
                     <span className="text-indigo-700">
-                      • שיתוק ל״א ({selectedNation.electronicJammedTurnsLeft})
+                      • {tr('שיתוק ל״א', 'EW Jammed')} ({selectedNation.electronicJammedTurnsLeft})
                     </span>
                   )}
                   {selectedNation.blockadedTurnsLeft > 0 && (
                     <span className="text-blue-700">
-                      • סגר ({selectedNation.blockadedTurnsLeft})
+                      • {tr('סגר', 'Blockade')} ({selectedNation.blockadedTurnsLeft})
                     </span>
                   )}
                   {selectedNation.cyberDisruptedTurnsLeft > 0 && (
                     <span className="text-cyan-700">
-                      • סייבר ({selectedNation.cyberDisruptedTurnsLeft})
+                      • {tr('סייבר', 'Cyber')} ({selectedNation.cyberDisruptedTurnsLeft})
                     </span>
                   )}
                   {selectedNation.sanctionedTurnsLeft > 0 && (
                     <span className="text-amber-700">
-                      • אמברגו ({selectedNation.sanctionedTurnsLeft})
+                      • {tr('אמברגו', 'Embargo')} ({selectedNation.sanctionedTurnsLeft})
                     </span>
                   )}
                 </div>
@@ -1140,7 +1181,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
                     className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
                   >
                     <Swords className="w-3.5 h-3.5" />
-                    תקיפה
+                    {tr('תקיפה', 'Strike')}
                   </button>
                   <button
                     type="button"
@@ -1148,7 +1189,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
                     className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold cursor-pointer"
                   >
                     <Eye className="w-3.5 h-3.5" />
-                    ריגול
+                    {tr('ריגול', 'Intel')}
                   </button>
                   <button
                     type="button"
@@ -1156,7 +1197,7 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
                     className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-semibold cursor-pointer"
                   >
                     <Handshake className="w-3.5 h-3.5" />
-                    דיפלומטיה
+                    {tr('דיפלומטיה', 'Diplomacy')}
                   </button>
                 </div>
               )}
@@ -1171,90 +1212,90 @@ export const MiddleEastMap: React.FC<MiddleEastMapProps> = ({
           <div className="flex flex-wrap items-center gap-3.5 font-medium">
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" />
-              חשיפה מלאה (85%+)
+              {tr('חשיפה מלאה (85%+)', 'Full Clarity (85%+)')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-sky-500 inline-block" />
-              מודיעין חלקי (60%+)
+              {tr('מודיעין חלקי (60%+)', 'Partial Intel (60%+)')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-amber-500 inline-block" />
-              ערפל כבד (40%+)
+              {tr('ערפל כבד (40%+)', 'Heavy Fog (40%+)')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-slate-600 inline-block" />
-              חוסר בהירות (&lt;40%)
+              {tr('חוסר בהירות (<40%)', 'Low Visibility (<40%)')}
             </span>
           </div>
         ) : choroplethMode === 'THREAT_PROXY' ? (
           <div className="flex flex-wrap items-center gap-3.5 font-medium">
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-rose-600 inline-block" />
-              איום מרכזי / מלחמה
+              {tr('איום מרכזי / מלחמה', 'Primary Threat / War')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-orange-600 inline-block" />
-              שלוחים / עוינות
+              {tr('שלוחים / עוינות', 'Proxy / Hostile')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-purple-600 inline-block" />
-              קשת מימון ציר
+              {tr('קשת מימון ציר', 'Proxy Funding Arc')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-teal-600 inline-block" />
-              שלום / ברית
+              {tr('שלום / ברית', 'Peace / Alliance')}
             </span>
           </div>
         ) : choroplethMode === 'ECONOMY_INTEGRATION' ? (
           <div className="flex flex-wrap items-center gap-3.5 font-medium">
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" />
-              מסדרון סחר / ייצוב 75%+
+              {tr('מסדרון סחר / ייצוב 75%+', 'Trade Corridor / 75%+ Control')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-sky-600 inline-block" />
-              ייצוב 45%-74%
+              {tr('ייצוב 45%-74%', 'Stabilizing 45%-74%')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-amber-600 inline-block" />
-              דורש חיל־מצב
+              {tr('דורש חיל־מצב', 'Needs Garrison')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-yellow-500 inline-block" />
-              כלכלה עתירת תל״ג
+              {tr('כלכלה עתירת תל״ג', 'High-GDP Economy')}
             </span>
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-3.5 font-medium">
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-blue-600 inline-block" />
-              ישראל
+              {tr('ישראל', 'Israel')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-sky-600 inline-block" />
-              נכבש
+              {tr('נכבש', 'Controlled')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 inline-block" />
-              ברית / שלום
+              {tr('ברית / שלום', 'Alliance / Peace')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-slate-500 inline-block" />
-              ניטרלי
+              {tr('ניטרלי', 'Neutral')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-amber-600 inline-block" />
-              עוין
+              {tr('עוין', 'Hostile')}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-rose-600 inline-block" />
-              מלחמה
+              {tr('מלחמה', 'War')}
             </span>
           </div>
         )}
         <div className="flex items-center gap-1.5 text-slate-600">
           <Crosshair className="w-3.5 h-3.5 text-sky-600" />
-          <span>לחץ על מדינה במפה</span>
+          <span>{tr('לחץ על מדינה במפה', 'Click a nation on the map')}</span>
         </div>
       </div>
     </div>

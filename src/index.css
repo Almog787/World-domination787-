@@ -208,11 +208,74 @@ button:not(:disabled):active {
   animation-duration: 1.4s;
 }
 
+@keyframes titleStagger {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes radarSweepRotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes heroArcGlide {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -48;
+  }
+}
+
+.animate-titleStagger {
+  animation: titleStagger 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.title-delay-1 {
+  animation-delay: 40ms;
+}
+
+.title-delay-2 {
+  animation-delay: 85ms;
+}
+
+.title-delay-3 {
+  animation-delay: 130ms;
+}
+
+.title-delay-4 {
+  animation-delay: 175ms;
+}
+
+.title-radar-sweep {
+  transform-origin: 60px 60px;
+  animation: radarSweepRotate 18s linear infinite;
+  will-change: transform;
+}
+
+.title-arc-glide {
+  animation: heroArcGlide 3.2s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .map-arc-flow,
   .war-shockwave,
   .war-shockwave-delayed,
-  .war-marker-glow {
+  .war-marker-glow,
+  .title-radar-sweep,
+  .title-arc-glide,
+  .animate-titleStagger {
     animation: none !important;
   }
 }
